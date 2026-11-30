@@ -229,6 +229,18 @@ selection goes through the pipe `list` is made for:
   Spotlight finds no apps.
 - **`test`** is the only run that proves a grant: a run from a Terminal uses
   the Terminal's.
+- **macOS 27 user stores (`list --service`):** on macOS 27.0 (ada, build
+  `26A428`, checked 2026-11-30), a user's TCC store sits in
+  `/private/var/containers/Data/ProtectedSystem/<UUID>/Data/Library/Application Support/com.apple.TCC/TCC.db`
+  and root with Full Disk Access gets `authorization denied` from `sqlite3
+  -readonly` (`Operation not permitted` on the container; step 145429,
+  2026-11-14). No sanctioned reader exists: `/usr/bin/tccutil` supports only
+  `reset` (`tccutil(1)`), no public `TCC.framework` exists in
+  `/System/Library/Frameworks` or `MacOSX.sdk`, and
+  `/System/Library/PrivateFrameworks/TCC.framework` (`TCCAccessCopyInformation*`)
+  requires Apple's private `com.apple.private.tcc.manager` entitlement
+  (checked 2026-11-30). So on macOS 27 `list --service` cannot see a user's
+  App Management row.
 
 All commands need root, from a Terminal that has Full Disk Access itself:
 the permission database is protected. `my-fda --help` is the reference.
