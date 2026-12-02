@@ -216,9 +216,10 @@ GRANTS -- the "+" and "-" of System Settings > Full Disk Access
                 refusal: no answer[why], the operation and the path, and
                 from: the program tccd was asked about. When that is "-" or
                 only a shell, nothing names the job: the hint is denied
-                --catch, never a launcher. When that is Apple's own
-                (com.apple.* other than a shell, or XProtectRemediator*),
-                it says so as for an answered refusal. A kernel refusal
+                --catch, never a launcher. When that or the program is
+                Apple's own (com.apple.* other than a shell,
+                XProtectRemediator*, or a daemon/agent under
+                SYS_LAUNCHD_DIRS), it says so as for an answered refusal. A kernel refusal
                 with no tccd or sandboxd failure is another macOS
                 protection, not a privacy refusal: counted, -V shows it.
                 An answer whose request (the service) is not in the log
@@ -427,11 +428,15 @@ TCC_DB_WRITABLE=""
 # Full Disk Access given by configuration profiles (MDM) -- listed, never
 # shown in System Settings.
 MDM_OVERRIDES="/Library/Application Support/com.apple.TCC/MDMOverrides.plist"
+
+# Apple's own system daemon and agent plists: a noanswer kernel process name
+# launched by one of these (and not a shell or general tool) is Apple's own.
+SYS_LAUNCHD_DIRS="/System/Library/LaunchDaemons /System/Library/LaunchAgents /Library/Apple/System/Library/LaunchDaemons /Library/Apple/System/Library/LaunchAgents"
 _EOF
 }
 
 CONFIG_KEYS="TCC_DB USERS_DIR BACKUP_DIR HELPER_DIR LAUNCHD_DIR FDA_PANE_URL BREW_CELLARS SHELLS BREW_TREES GENERAL_TOOLS
-  c_sqlite3 c_md5 c_mdfind c_open c_killall c_launchctl c_plutil c_cc c_xcode_select c_tccutil c_osascript c_codesign c_csreq MDM_OVERRIDES c_log c_ps c_lsof DENIED_LAST_DEFAULT c_pbcopy c_dscl c_id DENIED_SERVICES c_date c_git c_find"
+  c_sqlite3 c_md5 c_mdfind c_open c_killall c_launchctl c_plutil c_cc c_xcode_select c_tccutil c_osascript c_codesign c_csreq MDM_OVERRIDES SYS_LAUNCHD_DIRS c_log c_ps c_lsof DENIED_LAST_DEFAULT c_pbcopy c_dscl c_id DENIED_SERVICES c_date c_git c_find"
 
 # sh: 0 not there, 1 there ([ -r ] it: unreadable is the error), 2 cannot tell
 # Judged by the system's own answer, never by mode bits: macOS can refuse a
@@ -1476,7 +1481,9 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
       rf++
       w = $0; sub(/.*forwardMessage error: /, "", w); sub(/\. \(service=.*/, "", w)
       p = $4; sub(/^tccd\[/, "", p); sub(/:.*/, "", p)
-      failed(field("service", $0), w, field("target_id", $0) "[" field("target_pid", $0) "]", (p in tpu ? tname(tpu[p]) : "?"))
+      tid = field("target_id", $0); tpid = field("target_pid", $0)
+      tg = (tid == "" && tpid == "" ? "-" : tid "[" tpid "]")
+      failed(field("service", $0), w, tg, (p in tpu ? tname(tpu[p]) : "?"))
       next
     }
     $4 ~ /^sandboxd\[/ && index($0, "tcc_server_message_request_authorization(") {
@@ -1570,6 +1577,33 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
     }'
 }
 
+# Is bare process name <NAME> an Apple system daemon/agent (com.apple.*,
+# XProtectRemediator*, or launched by a plist in SYS_LAUNCHD_DIRS)?
+# Never true for paths, shells (SHELLS) or general tools (GENERAL_TOOLS).
+apple_daemon_flag() { # <NAME>
+  case "$1" in ""|"?"|*/*) return 0 ;; esac
+  for _ad in $SHELLS; do
+    [ "$1" = "${_ad##*/}" ] && return 0
+  done
+  for _ad in $GENERAL_TOOLS; do
+    # shellcheck disable=SC2254  # the pattern is a glob on purpose
+    case "$1" in $_ad) return 0 ;; esac
+  done
+  case "$1" in com.apple.*|XProtectRemediator*) printf '1\n'; return 0 ;; esac
+  for _ad in $SYS_LAUNCHD_DIRS; do
+    [ -d "$_ad" ] || continue
+    while IFS= read -r _ad_p; do
+      [ -n "$_ad_p" ] || continue
+      case "${_ad_p##*/}" in com.apple.jetsamproperties.*) continue ;; esac
+      _ad_e=$("$c_plutil" -extract Program raw -o - "$_ad_p" 2>/dev/null)
+      [ -n "$_ad_e" ] || _ad_e=$("$c_plutil" -extract ProgramArguments.0 raw -o - "$_ad_p" 2>/dev/null)
+      [ "${_ad_e##*/}" = "$1" ] && { printf '1\n'; return 0; }
+    done <<_EOF
+$("$c_find" -L "$_ad" -maxdepth 1 -name '*.plist' -exec grep -lF -- "/$1" {} + 2>/dev/null)
+_EOF
+  done
+}
+
 # The checks of refusals on stdin, the grants in <FILE> -> one line per
 # client, service, answer, tccd and responsible process: the client first,
 # the service, the answer raw, the tccd, how often, when last (-V: first),
@@ -1581,21 +1615,21 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
 render_refusals() { # <grants FILE>
   cat > "$WORK/refused.in"
   cut -f 2 "$WORK/refused.in" | sort -u | while IFS= read -r _rc; do
-    printf '%s\t%s\n' "$_rc" "$(grant_flag "$_rc")"
+    printf '%s\t%s\t%s\n' "$_rc" "$(grant_flag "$_rc")" "$(apple_daemon_flag "$_rc")"
   done > "$WORK/flags"
   awk -F '\t' -v vrb="$VRB" -v us="$US" -v svc="$SERVICE" -v shells="$SHELLS" '
     function short(x) { sub(/^kTCCService/, "", x); return x }
     # nothing names the job: no responsible process, or only a shell (SHELLS)
     # every script runs in -- com.apple.sh, sh[123], /bin/sh
     function unnamed(r,   s, i, n) {
-      if (r == "-" || r == "") return 1
+      if (r == "-" || r == "" || r ~ /^\[[0-9]*\]$/) return 1
       sub(/\[[0-9]+\]$/, "", r); sub(/^.*\//, "", r); sub(/^com\.apple\./, "", r)
       n = split(shells, s, " ")
       for (i = 1; i <= n; i++) { sub(/^.*\//, "", s[i]); if (r == s[i]) return 1 }
       return 0
     }
     FILENAME == ARGV[1] { g[$3] = $4; gd[$3] = $6; next }
-    FILENAME == ARGV[2] { fl[$1] = $2; next }
+    FILENAME == ARGV[2] { fl[$1] = $2; ap[$1] = $3; next }
     ($12 == "probe" || $12 == "unpaired" || ($12 == "refused" && $8 == "") || $17 == "1") && vrb != "1" { next }
     { k = $2 SUBSEP $3 SUBSEP $5 SUBSEP $8 SUBSEP $9 SUBSEP $10 SUBSEP $12 SUBSEP $13 SUBSEP $14 SUBSEP $17
       if (!(k in n)) { o[++rows] = k; first[k] = $1; last[k] = $1; cl[k] = $2; av[k] = $3; rs[k] = $5
@@ -1622,11 +1656,11 @@ render_refusals() { # <grants FILE>
           split(pn[k], q, SUBSEP)
           note = q[1] " " q[2] " -> " (q[3] == "none seen" \
             ? "no tccd answer in the log: catch the next one (" us " denied --catch)" \
-            : unnamed(q[4]) \
-            ? (c ~ /^XProtectRemediator/ ? apple_note : "tccd could not answer, and nothing names the job behind it: find it first (" us " denied --catch)") \
             : q[4] ~ /(^|\/)my-fda-[^\/]*(\[[0-9]+\])?$/ \
             ? "tccd could not answer, and it runs from what is already a my-fda launcher: no grant to add -- act only if what ran it failed" \
-            : q[4] ~ /^com\.apple\./ || c ~ /^XProtectRemediator/ \
+            : unnamed(q[4]) \
+            ? (ap[c] ? apple_note : "tccd could not answer, and nothing names the job behind it: find it first (" us " denied --catch)") \
+            : q[4] ~ /^com\.apple\./ || ap[c] \
             ? apple_note \
             : "tccd could not answer; a launcher with Full Disk Access is answered by the system tccd itself (" us " create)")
         }
@@ -2335,6 +2369,7 @@ t_world() {
   c_log="$T_STUBS/log"; c_ps=/bin/ps; c_lsof=/usr/sbin/lsof; c_id="$T_STUBS/id"; c_date=/bin/date; c_find=/usr/bin/find; SITE_CONF="$T_DIR/site.conf"; DENIED_IGNORE=""; DENIED_LAST_DEFAULT="1d"; CATCH=0; SERVICE_SEL=""; SINCE_ARG=""; UNTIL_ARG=""
   eval "$(default_config | grep '^DENIED_SERVICES=')"   # the shipped services, from their one owner
   MDM_OVERRIDES="$T_DIR/MDMOverrides.plist"
+  SYS_LAUNCHD_DIRS="$T_DIR/sys-launchd"
   "$c_sqlite3" "$TCC_DB" "create table access (service text, client text, client_type integer, auth_value integer, last_modified integer, indirect_object_identifier text default 'UNUSED', primary key (service, client, client_type, indirect_object_identifier));"
   # shellcheck disable=SC2329  # called through need_root
   is_root() { true; }
@@ -3132,25 +3167,44 @@ t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher() {
 }
 # A check tccd could not answer that names an Apple service (com.apple.*
 # other than a shell: GamePolicyAgent from com.apple.CrashReporter, mds from
-# XprotectFramework.PluginService) or Apple's XProtectRemediator* (macado
-# 2026-11-25 10:28:54) is Apple's own, not a job to catch or build a
-# launcher for; a shell (com.apple.sh) stays unnamed.
+# XprotectFramework.PluginService), Apple's XProtectRemediator* (macado
+# 2026-11-25 10:28:54), or an Apple system daemon/agent launched by a plist in
+# SYS_LAUNCHD_DIRS (macado 2026-12-02 22:46:49: UserEventAgent via sandboxd,
+# syspolicyd with empty target_id/target_pid) is Apple's own, not a job to
+# catch or build a launcher for; a shell (com.apple.sh) or a non-Apple tool
+# with empty target_id/target_pid stays unnamed.
 t_denied_a_no_answer_for_apples_own_says_so() {
+  mkdir -p "$T_DIR/sys-launchd"
+  printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+    '<plist version="1.0"><dict><key>Label</key><string>com.apple.UserEventAgent-System</string>' \
+    '<key>ProgramArguments</key><array><string>/usr/libexec/UserEventAgent</string><string>(System)</string></array></dict></plist>' \
+    > "$T_DIR/sys-launchd/com.apple.UserEventAgent-System.plist"
+  printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+    '<plist version="1.0"><dict><key>Label</key><string>com.apple.security.syspolicy</string>' \
+    '<key>Program</key><string>/usr/libexec/syspolicyd</string></dict></plist>' \
+    > "$T_DIR/sys-launchd/com.apple.security.syspolicy.plist"
   printf '%s\n' \
     "2026-11-22 01:02:28.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] one instance of XPC forwardMessage error: Connection invalid. (service=kTCCServiceSystemPolicyDesktopFolder, requestor=com.apple.sandboxd, target_pid=75638, target_id=com.apple.CrashReporter, auid=0)" \
     "2026-11-22 01:02:28.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: GamePolicyAgent(75640) deny(1) file-read-data /Users/me/Desktop" \
     "2026-11-25 10:28:54.200 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicySysAdminFiles) failed: Error Domain=kTCCErrorDomain Code=2 \"missing 'auth_value' in reply message\" UserInfo={NSDescription=missing 'auth_value' in reply message}" \
     "2026-11-25 10:28:54.201 E  kernel[0:2d10cb0] [com.apple.sandbox.reporting:violation] System Policy: XProtectRemediatorPirrit(88100) deny(1) file-read-metadata /Library/Caches/com.apple.amsengagementd.classicdatavault" \
+    "2026-12-02 22:46:49.100 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicyAllFiles) failed: Error Domain=kTCCErrorDomain Code=2 \"missing 'auth_value' in reply message\" UserInfo={NSDescription=missing 'auth_value' in reply message}" \
+    "2026-12-02 22:46:49.101 E  kernel[0:2d10cb0] [com.apple.sandbox.reporting:violation] System Policy: UserEventAgent(310) deny(1) file-read-data /private/var/db/installcoordinationd/Library/InstallCoordination" \
+    "2026-12-02 22:46:50.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] one instance of XPC forwardMessage error: Connection invalid. (service=kTCCServiceSystemPolicyAllFiles, requestor=com.apple.sandboxd, target_pid=, target_id=, auid=0)" \
+    "2026-12-02 22:46:50.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: syspolicyd(410) deny(1) file-write-create /System/Library/Caches/com.apple.kext.caches/KextIdentifiers.plist.gz" \
+    "2026-12-02 22:46:52.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] one instance of XPC forwardMessage error: Connection invalid. (service=kTCCServiceSystemPolicyAllFiles, requestor=com.apple.sandboxd, target_pid=, target_id=, auid=0)" \
+    "2026-12-02 22:46:52.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: touch(510) deny(1) file-write-create /private/etc/x" \
     "2026-11-14 03:15:34.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] one instance of XPC forwardMessage error: Connection invalid. (service=kTCCServiceSystemPolicyDesktopFolder, requestor=com.apple.sandboxd, target_pid=87096, target_id=com.apple.sh, auid=0)" \
     "2026-11-14 03:15:34.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: find(87100) deny(1) file-read-data /Users/2watch/Desktop" \
     > "$T_DIR/tccd.log"
   _o=$(cmd_denied 2>&1)
-  case "$(printf '%s\n' "$_o" | grep -E '^(GamePolicyAgent|XProtectRemediatorPirrit) ')" in
-    *"($US create)"*|*"denied --catch"*) t_fail "wrong hint: '$_o'"; return ;;
+  case "$(printf '%s\n' "$_o" | grep -E '^(GamePolicyAgent|XProtectRemediatorPirrit|UserEventAgent|syspolicyd) ')" in
+    *"($US create)"*|*"denied --catch"*|*"from []"*) t_fail "wrong hint: '$_o'"; return ;;
   esac
   case "$(printf '%s\n' "$_o" | grep '^find ')" in *"from com.apple.sh[87096]"*"denied --catch"*) ;; *) t_fail "shell dropped: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^touch ')" in *"from -"*"denied --catch"*) ;; *) t_fail "empty target: '$_o'"; return ;; esac
   _n=$(printf '%s\n' "$_o" | awk "/Apple's own, no grant: macOS refuses it routinely/ { n++ } END { print n+0 }")
-  if [ "$_n" = "2" ]; then t_pass; else t_fail "Apple's own on $_n of 2 rows: '$_o'"; fi
+  if [ "$_n" = "4" ]; then t_pass; else t_fail "Apple's own on $_n of 4 rows: '$_o'"; fi
 }
 t_denied_reports_a_refusal_tccd_never_answered() {
   t_real_noanswer > "$T_DIR/tccd.log"
