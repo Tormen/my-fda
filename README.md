@@ -241,6 +241,14 @@ selection goes through the pipe `list` is made for:
   requires Apple's private `com.apple.private.tcc.manager` entitlement
   (checked 2026-11-30). So on macOS 27 `list --service` cannot see a user's
   App Management row.
+- **`AppDataDetailed` with no app behind the data:** on ada (macOS 27.0,
+  2026-12-02 10:30, step 743de7), `sandboxd` checked
+  `kTCCServiceSystemPolicyAppDataDetailed` for `claude` and `git` started by
+  my-ai's session daemons (responsible: `python3.15`) and TCC answered
+  `Code=9 "... access requires indirect object have an associated app
+  bundle"`: the data's owner is no app bundle, so no consent can be asked or
+  given for it -- 163 refusals in 10 s. A launcher with Full Disk Access is
+  the route (not proven to silence them).
 
 All commands need root, from a Terminal that has Full Disk Access itself:
 the permission database is protected. `my-fda --help` is the reference.
