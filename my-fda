@@ -1644,9 +1644,10 @@ render_refusals() { # <grants FILE>
           note = "not a file protection: System Settings > Privacy & Security > " short(sv[k])
         else if (c ~ /^com\.apple\./ || c ~ /^\/(System|bin|sbin|usr\/bin|usr\/sbin|usr\/libexec|Library\/Apple)\//)
           note = apple_note
-        # an app the user runs (a bundle id, not the program path of a job): the pane grants it
+        # an app the user runs (a bundle id, not the program path of a job): the
+        # pane grants it -- App Management for AppBundles, Files and Folders else
         else if (sv[k] != svc && c !~ /^\//)
-          note = "an app: allow it there (System Settings > Privacy & Security > Files and Folders, " c "), or leave it refused for good: add " c " to DENIED_IGNORE in my-fda.conf (a rollout step)"
+          note = "an app: allow it there (System Settings > Privacy & Security > " (sv[k] == "kTCCServiceSystemPolicyAppBundles" ? "App Management" : "Files and Folders") ", " c "), or leave it refused for good: add " c " to DENIED_IGNORE in my-fda.conf (a rollout step)"
         else if (sv[k] != svc) note = "no grant here -> give its job a launcher with Full Disk Access (" us " create)"
         # both dates are local "YYYY-MM-DD HH:MM:SS": they compare as strings
         else if (g[c] == "allowed[2]" && gd[c] > last[k]) note = "granted " gd[c] ", after the last refusal -- nothing to do"
@@ -3294,12 +3295,16 @@ t_denied_counts_kernel_refusals_with_no_privacy_check() {
 }
 # An app refused a narrower protection gets the pane's answer, not a
 # launcher; a program path keeps the launcher (com.epson.edca on a removable
-# volume, as a first report showed it).
+# volume, as a first report showed it). The pane is the service's: Files and
+# Folders, or App Management for AppBundles (org.mozilla.firefox on horse,
+# 2026-12-01 23:19:54).
 t_denied_tells_an_app_from_a_job() {
   { t_check 1919 2.1 kTCCServiceSystemPolicyRemovableVolumes com.epson.edca /Applications/Edca.app/Contents/MacOS/Edca 0 12:04:32 777 - 1001
-    t_check 1919 3.1 kTCCServiceSystemPolicyRemovableVolumes "$T_DIR/bin/vol" "$T_DIR/bin/vol" 0 12:04:33 778 "" 1001; } > "$T_DIR/tccd.log"
+    t_check 1919 3.1 kTCCServiceSystemPolicyRemovableVolumes "$T_DIR/bin/vol" "$T_DIR/bin/vol" 0 12:04:33 778 "" 1001
+    t_check 1919 4.1 kTCCServiceSystemPolicyAppBundles org.mozilla.firefox /Applications/Firefox.app/Contents/MacOS/firefox 1 12:04:34 779 - 1001; } > "$T_DIR/tccd.log"
   _o=$(cmd_denied 2>&1)
   case "$_o" in *"com.epson.edca "*"an app: allow it there (System Settings > Privacy & Security > Files and Folders, com.epson.edca), or leave it refused for good: add com.epson.edca to DENIED_IGNORE in my-fda.conf (a rollout step)"*) ;; *) t_fail "app: '$_o'"; return ;; esac
+  case "$_o" in *"org.mozilla.firefox "*" SystemPolicyAppBundles "*" other[1] "*"an app: allow it there (System Settings > Privacy & Security > App Management, org.mozilla.firefox), or leave it refused"*) ;; *) t_fail "App Management: '$_o'"; return ;; esac
   case "$(printf '%s\n' "$_o" | grep '^com.epson.edca ')" in *launcher*) t_fail "app told to get a launcher: '$_o'"; return ;; esac
   case "$_o" in *"/bin/vol "*"no grant here -> give its job a launcher with Full Disk Access"*) t_pass ;; *) t_fail "job: '$_o'" ;; esac
 }
