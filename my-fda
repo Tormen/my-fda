@@ -297,8 +297,9 @@ LAUNCHERS -- /Library/PrivilegedHelperTools/my-fda-<NAME>, root:wheel 755,
                 shows the launcher, its target, its grant and the daemon(s)
                 using it; with go, deletes the launcher and its grant
   status [<NAME>]
-                each launcher: its target, its grant, the LaunchDaemon that
-                runs it
+                each launcher: its target, whether it is current[<source>]
+                or STALE (built from another launcher source than create
+                builds now), its grant, the LaunchDaemon that runs it
   test <NAME>   starts that LaunchDaemon through launchd -- the only run that
                 proves the grant (a run from a Terminal uses the Terminal's)
 
@@ -1868,7 +1869,8 @@ catch_refusal() { # [PROGRAM]
 
 # The launcher program. `create` compiles it with the target (and the name,
 # for its error lines) passed as -D on the cc command line; the marker
-# string is how `status` reads the target back out of the binary.
+# strings are how `status` reads the target, and the source it was built
+# from (launcher_source), back out of the binary.
 launcher_c() {
   cat <<'_EOF'
 /* my-fda launcher -- built by `my-fda create`, never edited by hand.
@@ -1899,14 +1901,15 @@ launcher_c() {
 #include <sys/wait.h>
 #include <unistd.h>
 
-#if !defined(MY_FDA_TARGET) || !defined(MY_FDA_NAME)
-#error "build with -DMY_FDA_TARGET='\"/path\"' -DMY_FDA_NAME='\"name\"'"
+#if !defined(MY_FDA_TARGET) || !defined(MY_FDA_NAME) || !defined(MY_FDA_SOURCE)
+#error "build with -DMY_FDA_TARGET='\"/path\"' -DMY_FDA_NAME='\"name\"' -DMY_FDA_SOURCE='\"hash\"'"
 #endif
 #ifndef MY_FDA_RUN_UID
 #define MY_FDA_RUN_UID 0
 #endif
 
 __attribute__((used)) static const char marker[] = "MY-FDA-TARGET=" MY_FDA_TARGET;
+__attribute__((used)) static const char source_marker[] = "MY-FDA-SOURCE=" MY_FDA_SOURCE;
 
 #ifdef MY_FDA_USER
 __attribute__((used)) static const char user_marker[] = "MY-FDA-USER=" MY_FDA_USER;
@@ -2007,6 +2010,16 @@ marker_of() { # <launcher>
   LC_ALL=C grep -a -o 'MY-FDA-TARGET=[[:print:]]*' "$1" 2>/dev/null | head -n 1 | sed 's/^MY-FDA-TARGET=//'
 }
 
+# The source a launcher was built from: the first 12 hex digits of the MD5
+# of launcher_c (an id, not a security check). A launcher whose
+# MY-FDA-SOURCE differs is stale: create would build another program now.
+launcher_source() {
+  launcher_c | "$c_md5" -q | cut -c 1-12
+}
+source_of() { # <launcher>
+  LC_ALL=C grep -a -o 'MY-FDA-SOURCE=[[:print:]]*' "$1" 2>/dev/null | head -n 1 | sed 's/^MY-FDA-SOURCE=//'
+}
+
 # The user a launcher runs its target as; empty: root.
 user_of() { # <launcher>
   LC_ALL=C grep -a -o 'MY-FDA-USER=[[:print:]]*' "$1" 2>/dev/null | head -n 1 | sed 's/^MY-FDA-USER=//'
@@ -2092,11 +2105,12 @@ cmd_create() { # [NAME] <TARGET>
   fi
   PHASE="building the launcher -- nothing was installed yet"
   launcher_c > "$WORK/launcher.c"
-  run_echoed "$c_cc" -O2 -Wall "-DMY_FDA_TARGET=\"$_t\"" "-DMY_FDA_NAME=\"$1\"" "-DMY_FDA_RUN_UID=$LAUNCHER_UID" ${USER_ARG:+"-DMY_FDA_USER=\"$USER_ARG\""} ${GROUP_ARG:+"-DMY_FDA_GROUP=\"$GROUP_ARG\""} \
+  _src=$(launcher_source)
+  run_echoed "$c_cc" -O2 -Wall "-DMY_FDA_TARGET=\"$_t\"" "-DMY_FDA_NAME=\"$1\"" "-DMY_FDA_SOURCE=\"$_src\"" "-DMY_FDA_RUN_UID=$LAUNCHER_UID" ${USER_ARG:+"-DMY_FDA_USER=\"$USER_ARG\""} ${GROUP_ARG:+"-DMY_FDA_GROUP=\"$GROUP_ARG\""} \
     -o "$WORK/launcher" "$WORK/launcher.c" > "$WORK/cc.log" 2>&1 \
     || err 00106 "cc failed: $(cat "$WORK/cc.log")"
-  [ "$(marker_of "$WORK/launcher")" = "$_t" ] \
-    || err 00107 "the built launcher does not carry its target marker -- not installed"
+  [ "$(marker_of "$WORK/launcher")" = "$_t" ] && [ "$(source_of "$WORK/launcher")" = "$_src" ] \
+    || err 00107 "the built launcher does not carry its target and source markers ($_src) -- not installed"
   [ "$(user_of "$WORK/launcher")" = "$USER_ARG" ] \
     || err 00108 "the built launcher does not carry its user marker ($USER_ARG) -- not installed"
   [ "$(group_of "$WORK/launcher")" = "$GROUP_ARG" ] \
@@ -2144,11 +2158,18 @@ cmd_status() { # [NAME]
   grants_to "$WORK/all"
   daemons_to "$WORK/daemons"
   : > "$WORK/status"
+  _now=$(launcher_source)
   while IFS= read -r _l; do
     _nm=${_l##*/my-fda[.-]}
     _t=$(marker_of "$_l"); _tn=""; _as=$(user_of "$_l"); _ag=$(group_of "$_l")
     if [ -z "$_t" ]; then _t="?"; _tn="no target marker: not built by $US"
     elif [ ! -e "$_t" ]; then _tn="target GONE -> recreate it, or $US destroy $_nm"; fi
+    _s=$(source_of "$_l")
+    if [ "$_s" = "$_now" ]; then _s="current[$_s]"
+    else
+      _tn="${_tn:+$_tn; }stale: built from ${_s:-a source before markers}, create builds $_now -> $US destroy $_nm go, create, add (a rebuild loses the grant)"
+      _s="STALE[${_s:-?}]"
+    fi
     [ -n "$_as" ] && _t="$_t (as $_as${_ag:+:$_ag})"
     case "$_l" in */my-fda.*) _tn="${_tn:+$_tn; }old name (a dot): the pane cannot add it -> rebuild as my-fda-$_nm" ;; esac
     _g=$(awk -F '\t' -v c="$_l" '$2 == "1" && $3 == c { print $1 " " $4 }' "$WORK/all")
@@ -2157,15 +2178,15 @@ cmd_status() { # [NAME]
     [ -n "$_u" ] || _u="unused"
     _note="${_tn:-${_gn:--}}"
     [ -n "$_tn" ] && [ -n "$_gn" ] && _note="$_tn; $_gn"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_nm" "$_t" "$_g" "$_u" "$_note" "$_l" >> "$WORK/status"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_nm" "$_t" "$_s" "$_g" "$_u" "$_note" "$_l" >> "$WORK/status"
   done < "$WORK/launchers"
   awk -F '\t' -v vrb="$VRB" '
-    { for (k = 1; k <= 6; k++) { f[NR, k] = $k; if (length($k) > w[k]) w[k] = length($k) } }
+    { for (k = 1; k <= 7; k++) { f[NR, k] = $k; if (length($k) > w[k]) w[k] = length($k) } }
     END {
       for (i = 1; i <= NR; i++) {
-        l = sprintf("%-" w[1] "s  %-" w[2] "s  grant %-" w[3] "s  used by %-" w[4] "s  %s",
-                    f[i, 1], f[i, 2], f[i, 3], f[i, 4], f[i, 5])
-        if (vrb == "1") l = l "  (" f[i, 6] ")"
+        l = sprintf("%-" w[1] "s  %-" w[2] "s  %-" w[3] "s  grant %-" w[4] "s  used by %-" w[5] "s  %s",
+                    f[i, 1], f[i, 2], f[i, 3], f[i, 4], f[i, 5], f[i, 6])
+        if (vrb == "1") l = l "  (" f[i, 7] ")"
         print l
       }
     }' "$WORK/status"
@@ -3734,8 +3755,9 @@ t_daemon_plist() { # <label> <program>
   "$c_plutil" -insert ProgramArguments.0 -string "$2" "$LAUNCHD_DIR/$1.plist"
   "$c_plutil" -insert StandardErrorPath -string "/var/log/$1.log" "$LAUNCHD_DIR/$1.plist"
 }
-t_fake_launcher() { # <name> <target>
+t_fake_launcher() { # <name> <target> [<source>]
   printf 'junk\000MY-FDA-TARGET=%s\000junk\n' "$2" > "$HELPER_DIR/my-fda-$1"
+  [ -z "${3:-}" ] || printf 'MY-FDA-SOURCE=%s\000junk\n' "$3" >> "$HELPER_DIR/my-fda-$1"
 }
 t_old_dotted_launcher_still_runs_its_job_and_is_flagged() {
   printf 'junk\000MY-FDA-TARGET=%s\000junk\n' "$T_DIR/bin/tool" > "$HELPER_DIR/my-fda.old"
@@ -3802,6 +3824,27 @@ t_status_shows_target_grant_and_daemon() {
   _d=$(printf '%s\n' "$_o" | grep '^old ')
   case "$_j" in *"$T_DIR/bin/tool"*"allowed[2]"*"used by org.test.job"*) ;; *) t_fail "job '$_j'"; return ;; esac
   case "$_d" in *"grant none"*"unused"*"target GONE"*"no grant"*) t_pass ;; *) t_fail "old '$_d'" ;; esac
+}
+# sh/my-tm (2026-12-08) moves to a launcher my-fda builds; its own launcher
+# told a stale build by LAUNCHER_SOURCE_HASH, and status must keep that.
+t_status_flags_a_launcher_from_another_source_stale() {
+  _now=$(launcher_source)
+  [ ${#_now} = 12 ] || { t_fail "launcher_source '$_now'"; return; }
+  t_fake_launcher new "$T_DIR/bin/tool" "$_now"; t_fake_launcher old "$T_DIR/bin/tool" 0123456789ab
+  t_fake_launcher none "$T_DIR/bin/tool"
+  _o=$(cmd_status 2>&1)
+  _n=$(printf '%s\n' "$_o" | grep '^new '); _d=$(printf '%s\n' "$_o" | grep '^old '); _x=$(printf '%s\n' "$_o" | grep '^none ')
+  case "$_n" in *"current[$_now]"*) ;; *) t_fail "new '$_n'"; return ;; esac
+  case "$_n" in *stale*|*STALE*) t_fail "new called stale: '$_n'"; return ;; esac
+  case "$_d" in *"STALE[0123456789ab]"*"stale: built from 0123456789ab, create builds $_now"*) ;; *) t_fail "old '$_d'"; return ;; esac
+  case "$_x" in *"STALE[?]"*"built from a source before markers"*) t_pass ;; *) t_fail "none '$_x'" ;; esac
+}
+t_created_launcher_is_current() {
+  { [ -x "$c_cc" ] && "$c_xcode_select" -p > /dev/null 2>&1; } || { echo "  SKIP  $T_NAME -- no cc"; t_pass; return; }
+  printf '#!/bin/sh\n' > "$T_DIR/bin/job"; chmod 755 "$T_DIR/bin/job"
+  _c=$(cmd_create job "$T_DIR/bin/job" 2>&1)
+  _o=$(cmd_status job 2>&1)
+  case "$_o" in *"current[$(launcher_source)]"*) t_pass ;; *) t_fail "status '$_o' -- create '$_c'" ;; esac
 }
 t_test_kickstarts_the_one_daemon() {
   t_fake_launcher job "$T_DIR/bin/tool"; t_daemon_plist org.test.job "$HELPER_DIR/my-fda-job"
@@ -4185,7 +4228,8 @@ run_list() {
                 t_create_group_refuses_what_it_must t_group_launcher_carries_its_group_and_never_runs_as_anyone_else \
                 t_status_shows_a_launchers_group \
                 t_status_and_test_know_a_user_launcher \
-                t_status_shows_target_grant_and_daemon t_test_kickstarts_the_one_daemon \
+                t_status_shows_target_grant_and_daemon t_status_flags_a_launcher_from_another_source_stale \
+                t_created_launcher_is_current t_test_kickstarts_the_one_daemon \
                 t_old_dotted_launcher_still_runs_its_job_and_is_flagged t_new_launcher_has_no_dot_in_its_name \
                 t_create_takes_its_name_from_the_target t_launcher_is_signed_under_its_own_name \
                 t_launcher_refuses_to_run_as_anyone_but_root t_launcher_takes_no_injected_code \

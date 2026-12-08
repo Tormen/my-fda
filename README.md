@@ -55,6 +55,10 @@ grant.
   exits with the target's status.
 - The target is compiled in (`MY-FDA-TARGET=<path>`), never taken from the
   command line; `status` reads it back out of the binary.
+- So is the source it was built from (`MY-FDA-SOURCE=<id>`, the first 12 hex
+  digits of the MD5 of the C source): `status` prints `current[<id>]`, or
+  `STALE[<id>]` when `create` would build another program now -- a launcher
+  from an older my-fda, or from before the marker (`STALE[?]`).
 - `create` never rebuilds an existing launcher: a rebuild loses its grant.
 - `create --user <USER>`: for a job that runs as a user. launchd starts the
   launcher as root (its LaunchDaemon names no `UserName`), and the launcher
@@ -89,7 +93,7 @@ grant.
     my-fda reset [go]                 all grants at once, and what to give back
     my-fda create [<NAME>] <TARGET>   build and install a launcher; NAME defaults to the target's file name (--user <USER>: the target runs as USER; --group <GROUP>: with that primary group)
     my-fda destroy <NAME> [go]        delete a launcher and its grant
-    my-fda status [<NAME>]            each launcher, its target, its grant, the daemon using it
+    my-fda status [<NAME>]            each launcher, its target, current or STALE, its grant, the daemon using it
     my-fda test <NAME>                start that daemon through launchd
 
 A destructive command shows first and acts only with `go`. GONE grants --
