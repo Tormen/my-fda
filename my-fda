@@ -255,7 +255,7 @@ GRANTS -- the "+" and "-" of System Settings > Full Disk Access
                 TCC.db cannot be written: shows PATH in Finder and puts it
                 on the clipboard, for +, Cmd-Shift-G, Cmd-V. An app
                 (.app) is granted under its bundle id, as the pane does
-  remove [go] [<ID>...]
+  remove [<ID>...] [go]
                 "-": shows the grants it would take away; with go, takes them
                 away. IDs as arguments, or one per line on stdin (the first
                 column of a list line is enough):
@@ -293,7 +293,7 @@ LAUNCHERS -- /Library/PrivilegedHelperTools/my-fda-<NAME>, root:wheel 755,
                 --group (with --user): GROUP is the primary group instead
                 of USER's own -- what a LaunchDaemon's GroupName did; USER's
                 other groups stay.
-  destroy [go] <NAME>
+  destroy <NAME> [go]
                 shows the launcher, its target, its grant and the daemon(s)
                 using it; with go, deletes the launcher and its grant
   status [<NAME>]
@@ -1125,7 +1125,7 @@ cmd_add() { # <PATH>
     esac
   fi
   case "$_p" in "$HELPER_DIR"/my-fda.*)
-    err 00054 "'$_p' is named with a dot: macOS takes it for a document, and the pane cannot add it -- $US destroy go ${_p##*/my-fda.}, then $US create (it is named my-fda-<NAME> now)" ;;
+    err 00054 "'$_p' is named with a dot: macOS takes it for a document, and the pane cannot add it -- $US destroy ${_p##*/my-fda.} go, then $US create (it is named my-fda-<NAME> now)" ;;
   esac
   # System Settings runs as the screen's user and must READ the file to add
   # it -- a file that user cannot read is refused there without a word
@@ -1193,12 +1193,31 @@ ids_to() { # <FILE> [ID...]
   done < "$_f"
 }
 
+# go is the decision to act, so it closes the command line: `<verb> <ARGS> go`.
+# Sets _go (1 when the last argument is go) and _args, the arguments before it
+# as "$1" "$2" ... for the caller's `eval "set -- $_args"`. A go anywhere else
+# is refused with the line that is meant -- nothing was changed yet.
+go_last() { # <VERB> [ARG...]
+  _gv=$1; shift
+  _go=0; _args=""; _gr=""; _gi=0; _gl=""
+  for _ga; do
+    _gi=$((_gi + 1))
+    if [ "$_ga" = "go" ]; then
+      [ "$_gi" -eq $# ] && { _go=1; continue; }
+      _gl=1
+    else
+      _args="$_args \"\$$_gi\""; _gr="$_gr $_ga"
+    fi
+  done
+  [ -z "$_gl" ] || err 00062 "go is the last word -- you mean: $US $_gv$_gr go"
+}
+
 # The grants named by ID -- or, with --recommended, every grant list marks
 # TO_REMOVE: the same set as `list | grep -- '-> remove' | cut -f 1`.
-cmd_remove() { # [go] [ID...]
-  _go=0; [ "${1:-}" = "go" ] && { _go=1; shift; }
+cmd_remove() { # [ID...] [go]
+  go_last remove "$@"; eval "set -- $_args"
   if [ "$RECOMMENDED" = "1" ]; then
-    [ $# -eq 0 ] || err 00062 "remove --recommended takes no IDs -- it takes what '$US list' marks '$TO_REMOVE'"
+    [ $# -eq 0 ] || err 00063 "remove --recommended takes no IDs -- it takes what '$US list' marks '$TO_REMOVE'"
     PHASE="reading the grants -- nothing was changed"
     grants_to "$WORK/all"
     awk -F '\t' -v m="$TO_REMOVE" 'index($5, m)' "$WORK/all" > "$WORK/sel"
@@ -1216,14 +1235,15 @@ cmd_remove() { # [go] [ID...]
     while IFS= read -r _i; do
       _m=$(awk -F '\t' -v i="$_i" '$1 == i' "$WORK/all")
       [ -n "$_m" ] || { _bad="$_bad $_i"; continue; }
-      [ "$(printf '%s\n' "$_m" | wc -l | tr -d ' ')" = "1" ] || err 00063 "ID $_i matches more than one grant -- nothing was changed; remove those in System Settings"
+      [ "$(printf '%s\n' "$_m" | wc -l | tr -d ' ')" = "1" ] || err 00064 "ID $_i matches more than one grant -- nothing was changed; remove those in System Settings"
       grep -qxF "$_m" "$WORK/sel" || printf '%s\n' "$_m" >> "$WORK/sel"
     done < "$WORK/ids"
-    [ -z "$_bad" ] || err 00064 "no such grant:$_bad -- nothing was changed ($US list shows the IDs)"
-    _again="'$US remove go' with the same IDs"
+    [ -z "$_bad" ] || err 00065 "no such grant:$_bad -- nothing was changed ($US list shows the IDs)"
+    if [ $# -gt 0 ]; then _again="'$US remove $* go'"
+    else _again="'$US remove go' with the same IDs"; fi
   fi
   _not=$(awk -F '\t' '$5 ~ /^(system extension|profile)/ { printf " %s", $1 }' "$WORK/sel")
-  [ -z "$_not" ] || err 00065 "not taken away by $US:$_not -- a system extension's grant goes in System Settings, a profile's with the profile; nothing was changed"
+  [ -z "$_not" ] || err 00066 "not taken away by $US:$_not -- a system extension's grant goes in System Settings, a profile's with the profile; nothing was changed"
   _k=$(wc -l < "$WORK/sel" | tr -d ' ')
   render < "$WORK/sel"
   if [ "$_go" = "0" ]; then
@@ -1237,8 +1257,8 @@ cmd_remove() { # [go] [ID...]
 # The GONE grants -- the one class safe to take away without looking: nothing
 # is left that the grant could apply to. The same delete path as remove.
 cmd_cleanup() { # [go]
-  _go=0; [ "${1:-}" = "go" ] && { _go=1; shift; }
-  [ $# -eq 0 ] || err 00066 "cleanup takes no IDs -- '$US remove' takes some"
+  go_last cleanup "$@"; eval "set -- $_args"
+  [ $# -eq 0 ] || err 00067 "cleanup takes no IDs -- '$US remove' takes some"
   PHASE="reading the grants -- nothing was changed"
   grants_to "$WORK/all"
   awk -F '\t' '$5 ~ /^GONE/' "$WORK/all" > "$WORK/sel"
@@ -1257,8 +1277,8 @@ cmd_cleanup() { # [go]
 }
 
 cmd_reset() { # [go]
-  _go=0; [ "${1:-}" = "go" ] && { _go=1; shift; }
-  [ $# -eq 0 ] || err 00067 "reset takes no IDs -- '$US remove' takes some"
+  go_last reset "$@"; eval "set -- $_args"
+  [ $# -eq 0 ] || err 00068 "reset takes no IDs -- '$US remove' takes some"
   PHASE="reading the grants -- nothing was changed"
   grants_to "$WORK/every"
   ours < "$WORK/every" > "$WORK/all"
@@ -1272,15 +1292,15 @@ cmd_reset() { # [go]
     return 0
   fi
   BACKUP_STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-  mkdir -p "$BACKUP_DIR" || err 00068 "cannot create BACKUP_DIR '$BACKUP_DIR'"
+  mkdir -p "$BACKUP_DIR" || err 00069 "cannot create BACKUP_DIR '$BACKUP_DIR'"
   _l="$BACKUP_DIR/list.$BACKUP_STAMP.txt"
-  VRB=1 render < "$WORK/all" > "$_l" || err 00069 "cannot save the list to '$_l' -- nothing was changed"
+  VRB=1 render < "$WORK/all" > "$_l" || err 00070 "cannot save the list to '$_l' -- nothing was changed"
   backup_tcc
   # macOS's own bulk command: no app lookup, no writable TCC.db needed.
   PHASE="taking all grants away -- TCC.db backup: $BACKUP_FILE, the list: $_l"
   [ "$VRB" = "1" ] && printf ' >>> %s reset SystemPolicyAllFiles\n' "$c_tccutil"
   "$c_tccutil" reset SystemPolicyAllFiles < /dev/null > "$WORK/tccutil.out" 2>&1; _rc=$?
-  [ "$_rc" = "0" ] || err 00070 "tccutil reset SystemPolicyAllFiles failed [rc $_rc]: $(cat "$WORK/tccutil.out") -- backup: $BACKUP_FILE"
+  [ "$_rc" = "0" ] || err 00071 "tccutil reset SystemPolicyAllFiles failed [rc $_rc]: $(cat "$WORK/tccutil.out") -- backup: $BACKUP_FILE"
   msg "took away all $_k grant(s) [tccutil rc $_rc] -- TCC.db backup: $BACKUP_FILE, the list: $_l"
   msg "    > not checked here: this Terminal lost its grant too -- give it back, then $US list"
   msg " >>> to give back what had been allowed:"
@@ -1732,44 +1752,44 @@ render_refusals() { # <grants FILE>
 check_time() { # <OPTION> <TIME>
   case "$2" in
     [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\ [0-9][0-9]:[0-9][0-9]:[0-9][0-9]) ;;
-    *) err 00071 "$1 '$2': a local time, YYYY-MM-DD HH:MM:SS (2026-11-12 08:15:00)" ;;
+    *) err 00072 "$1 '$2': a local time, YYYY-MM-DD HH:MM:SS (2026-11-12 08:15:00)" ;;
   esac
   _ct=$("$c_date" -j -f '%Y-%m-%d %H:%M:%S' "$2" '+%Y-%m-%d %H:%M:%S' 2>&1)
-  [ "$_ct" = "$2" ] || err 00072 "$1 '$2': no such time [$c_date reads it as '$_ct']"
+  [ "$_ct" = "$2" ] || err 00073 "$1 '$2': no such time [$c_date reads it as '$_ct']"
 }
 
 cmd_denied() { # [PROGRAM] [LAST]
   _prog=""; _last=""
   for _a in "$@"; do
     case "$_a" in
-      boot|[0-9]*) [ -z "$_last" ] || err 00073 "two windows, '$_last' and '$_a' -- usage: $US denied [<PROGRAM>] [<LAST>]"; _last=$_a ;;
-      *)           [ -z "$_prog" ] || err 00074 "two programs, '$_prog' and '$_a' -- usage: $US denied [<PROGRAM>] [<LAST>]"; _prog=$_a ;;
+      boot|[0-9]*) [ -z "$_last" ] || err 00074 "two windows, '$_last' and '$_a' -- usage: $US denied [<PROGRAM>] [<LAST>]"; _last=$_a ;;
+      *)           [ -z "$_prog" ] || err 00075 "two programs, '$_prog' and '$_a' -- usage: $US denied [<PROGRAM>] [<LAST>]"; _prog=$_a ;;
     esac
   done
   if [ "$CATCH" = "1" ]; then
-    [ -z "$_last" ] && [ -z "$SINCE_ARG" ] && [ -z "$UNTIL_ARG" ] || err 00075 "denied --catch takes no LAST, --since or --until -- it waits for the next refusal"
+    [ -z "$_last" ] && [ -z "$SINCE_ARG" ] && [ -z "$UNTIL_ARG" ] || err 00076 "denied --catch takes no LAST, --since or --until -- it waits for the next refusal"
     catch_refusal "$_prog"; return
   fi
-  [ -z "$UNTIL_ARG" ] || [ -n "$SINCE_ARG" ] || err 00076 "--until '$UNTIL_ARG' goes with --since -- the window it ends starts there"
+  [ -z "$UNTIL_ARG" ] || [ -n "$SINCE_ARG" ] || err 00077 "--until '$UNTIL_ARG' goes with --since -- the window it ends starts there"
   if [ -n "$SINCE_ARG" ]; then
-    [ -z "$_last" ] || err 00077 "two windows, '$_last' and --since '$SINCE_ARG' -- usage: $US denied [<PROGRAM>] [<LAST> | --since <TIME> [--until <TIME>]]"
+    [ -z "$_last" ] || err 00078 "two windows, '$_last' and --since '$SINCE_ARG' -- usage: $US denied [<PROGRAM>] [<LAST> | --since <TIME> [--until <TIME>]]"
     check_time --since "$SINCE_ARG"
     set -- --start "$SINCE_ARG"; _of="since $SINCE_ARG"; _in=$_of
     if [ -n "$UNTIL_ARG" ]; then
       check_time --until "$UNTIL_ARG"
       # both are YYYY-MM-DD HH:MM:SS: as strings they compare as times
-      [ "$UNTIL_ARG" \< "$SINCE_ARG" ] && err 00078 "--until '$UNTIL_ARG' is before --since '$SINCE_ARG'"
+      [ "$UNTIL_ARG" \< "$SINCE_ARG" ] && err 00079 "--until '$UNTIL_ARG' is before --since '$SINCE_ARG'"
       set -- --start "$SINCE_ARG" --end "$UNTIL_ARG"; _of="from $SINCE_ARG to $UNTIL_ARG"; _in=$_of
     fi
   else
     _last="${_last:-$DENIED_LAST_DEFAULT}"
     case "$_last" in
       boot) ;;
-      ""|[!0-9]*|*[!0-9mhd]*|*[mhd]?*) err 00079 "LAST='$_last': a number with m, h or d (30m, 2h, 3d), or boot -- what log show --last takes" ;;
+      ""|[!0-9]*|*[!0-9mhd]*|*[mhd]?*) err 00080 "LAST='$_last': a number with m, h or d (30m, 2h, 3d), or boot -- what log show --last takes" ;;
     esac
     set -- --last "$_last"; _of="of the last $_last"; _in="in the last $_last"
   fi
-  [ -x "$c_log" ] || err 00080 "c_log='$c_log' is not executable (config: $CONFIG_FILE)"
+  [ -x "$c_log" ] || err 00081 "c_log='$c_log' is not executable (config: $CONFIG_FILE)"
   refusal_scope "$_prog"
   PHASE="reading the system log -- nothing was changed"
   msg " >>> tccd's checks in the system log $_of ($_scope) -- a long window takes a while"
@@ -1782,7 +1802,7 @@ cmd_denied() { # [PROGRAM] [LAST]
     printf '%s\n' "$?" > "$WORK/log.rc"
   } | refusals "" "$_progarg" "$WORK/counts" > "$WORK/checks"
   _rc=$(cat "$WORK/log.rc")
-  [ "${_rc:-1}" = "0" ] || err 00081 "log show failed: $(cat "$WORK/log.err")"
+  [ "${_rc:-1}" = "0" ] || err 00082 "log show failed: $(cat "$WORK/log.err")"
   _r=$(cat "$WORK/counts" 2>/dev/null)
   # listed: refused, and refused with no answer, unless DENIED_IGNORE names
   # the program; counted, and shown only with -V: probes, kernel refusals
@@ -1821,12 +1841,12 @@ cmd_denied() { # [PROGRAM] [LAST]
 # no responsible parent. Ends after the first whose process could still be
 # seen, or on Ctrl-C.
 catch_refusal() { # [PROGRAM]
-  [ -x "$c_log" ] || err 00082 "c_log='$c_log' is not executable (config: $CONFIG_FILE)"
+  [ -x "$c_log" ] || err 00083 "c_log='$c_log' is not executable (config: $CONFIG_FILE)"
   refusal_scope "${1:-}"
   PHASE="waiting for the next refusal -- nothing was changed"
   msg " >>> waiting for the next refused check ($_scope), then its process, parents and open files (Ctrl-C to stop)"
   "$c_log" stream --style compact --predicate "$REFUSAL_PREDICATE" 2> "$WORK/log.err" | refusals catch "$_progarg" | tee "$WORK/caught"
-  [ -s "$WORK/caught" ] || err 00083 "log stream ended with no refusal: $(cat "$WORK/log.err")"
+  [ -s "$WORK/caught" ] || err 00084 "log stream ended with no refusal: $(cat "$WORK/log.err")"
 }
 
 ############################################################## launchers
@@ -1918,7 +1938,7 @@ static int become_user(void) {
             }
         }
     }
-    fprintf(stderr, "ERROR 00084 [70]: my-fda-" MY_FDA_NAME ": cannot run as " MY_FDA_AS
+    fprintf(stderr, "ERROR 00085 [70]: my-fda-" MY_FDA_NAME ": cannot run as " MY_FDA_AS
             " (%s: %s) -- its LaunchDaemon must start it as root\n", step, errno ? strerror(errno) : "no such user or group");
     return 0;
 }
@@ -1935,7 +1955,7 @@ int main(int argc, char **argv) {
 
     (void)argc;
     if (getuid() != MY_FDA_RUN_UID) {
-        fprintf(stderr, "ERROR 00085 [77]: my-fda-" MY_FDA_NAME ": runs only as root, started by its"
+        fprintf(stderr, "ERROR 00086 [77]: my-fda-" MY_FDA_NAME ": runs only as root, started by its"
                 " LaunchDaemon -- not as uid %d\n", (int)getuid());
         return 77;
     }
@@ -1949,7 +1969,7 @@ int main(int argc, char **argv) {
 
     rc = posix_spawn(&pid, MY_FDA_TARGET, NULL, NULL, argv, environ);
     if (rc != 0) {
-        fprintf(stderr, "ERROR 00086 [70]: my-fda-" MY_FDA_NAME ": cannot start %s: %s\n",
+        fprintf(stderr, "ERROR 00087 [70]: my-fda-" MY_FDA_NAME ": cannot start %s: %s\n",
                 MY_FDA_TARGET, strerror(rc));
         return 70;
     }
@@ -1957,7 +1977,7 @@ int main(int argc, char **argv) {
 
     while (waitpid(pid, &st, 0) < 0) {
         if (errno != EINTR) {
-            fprintf(stderr, "ERROR 00087 [70]: my-fda-" MY_FDA_NAME ": waitpid: %s\n", strerror(errno));
+            fprintf(stderr, "ERROR 00088 [70]: my-fda-" MY_FDA_NAME ": waitpid: %s\n", strerror(errno));
             return 70;
         }
     }
@@ -1989,7 +2009,7 @@ launcher_path() { # <NAME>
 
 check_name() { # <NAME>
   case "$1" in
-    ""|*[!A-Za-z0-9._-]*) err 00088 "name '$1': letters, digits, '.', '_' and '-' only" ;;
+    ""|*[!A-Za-z0-9._-]*) err 00089 "name '$1': letters, digits, '.', '_' and '-' only" ;;
   esac
 }
 
@@ -2018,65 +2038,65 @@ cmd_create() { # [NAME] <TARGET>
     1) set -- "$(name_of "$1")" "$1"
        msg "    > NAME $1, from the target's file name -- $US create <NAME> <TARGET> chooses another" ;;
     2) ;;
-    *) err 00089 "usage: $US create [<NAME>] <TARGET>" ;;
+    *) err 00090 "usage: $US create [<NAME>] <TARGET>" ;;
   esac
   check_name "$1"
-  case "$1" in *.*) err 00090 "name '$1': no '.' -- my-fda-$1 would look like a document, and the pane cannot add it" ;; esac
+  case "$1" in *.*) err 00091 "name '$1': no '.' -- my-fda-$1 would look like a document, and the pane cannot add it" ;; esac
   _t=$2
   _l=$(launcher_path "$1")
-  case "$_t" in /*) ;; *) err 00091 "target '$_t' must be an absolute path" ;; esac
-  case "$_t" in *\"*|*\\*) err 00092 "target '$_t': no '\"' or '\\' in the path" ;; esac
-  [ -f "$_t" ] && [ -x "$_t" ] || err 00093 "target '$_t' is not an executable file"
+  case "$_t" in /*) ;; *) err 00092 "target '$_t' must be an absolute path" ;; esac
+  case "$_t" in *\"*|*\\*) err 00093 "target '$_t': no '\"' or '\\' in the path" ;; esac
+  [ -f "$_t" ] && [ -x "$_t" ] || err 00094 "target '$_t' is not an executable file"
   for _cel in $BREW_CELLARS; do
     case "$_t" in "$_cel"/*)
-      err 00094 "target '$_t' is a Homebrew version path: it changes on upgrade -- use its stable path, /opt/homebrew/bin/${_t##*/}" ;;
+      err 00095 "target '$_t' is a Homebrew version path: it changes on upgrade -- use its stable path, /opt/homebrew/bin/${_t##*/}" ;;
     esac
   done
   for _sh in $SHELLS; do
-    [ "$_t" = "$_sh" ] && err 00095 "target '$_t' is a shell: every script it runs would get full disk access"
+    [ "$_t" = "$_sh" ] && err 00096 "target '$_t' is a shell: every script it runs would get full disk access"
   done
   if [ -n "$USER_ARG" ]; then
-    case "$USER_ARG" in (*[!A-Za-z0-9._-]*) err 00096 "--user '$USER_ARG': not a user name" ;; esac
-    _uid=$(id -u "$USER_ARG" 2>/dev/null) || err 00097 "--user '$USER_ARG': no such user on this machine"
-    [ "$_uid" != "0" ] || err 00098 "--user $USER_ARG: that is root -- leave --user out, a launcher runs as root anyway"
+    case "$USER_ARG" in (*[!A-Za-z0-9._-]*) err 00097 "--user '$USER_ARG': not a user name" ;; esac
+    _uid=$(id -u "$USER_ARG" 2>/dev/null) || err 00098 "--user '$USER_ARG': no such user on this machine"
+    [ "$_uid" != "0" ] || err 00099 "--user $USER_ARG: that is root -- leave --user out, a launcher runs as root anyway"
   fi
   if [ -n "$GROUP_ARG" ]; then
-    [ -n "$USER_ARG" ] || err 00099 "--group goes with --user: it is the primary group the launcher takes when it becomes that user"
-    case "$GROUP_ARG" in (*[!A-Za-z0-9._-]*) err 00100 "--group '$GROUP_ARG': not a group name" ;; esac
+    [ -n "$USER_ARG" ] || err 00100 "--group goes with --user: it is the primary group the launcher takes when it becomes that user"
+    case "$GROUP_ARG" in (*[!A-Za-z0-9._-]*) err 00101 "--group '$GROUP_ARG': not a group name" ;; esac
     "$c_dscl" . -read "/Groups/$GROUP_ARG" PrimaryGroupID > /dev/null 2>&1 \
-      || err 00101 "--group '$GROUP_ARG': no such group on this machine"
+      || err 00102 "--group '$GROUP_ARG': no such group on this machine"
   fi
-  [ -e "$_l" ] && err 00102 "'$_l' exists -- a rebuild loses its grant; to rebuild on purpose: $US destroy go $1, then create"
+  [ -e "$_l" ] && err 00103 "'$_l' exists -- a rebuild loses its grant; to rebuild on purpose: $US destroy $1 go, then create"
   if ! { [ -x "$c_cc" ] && "$c_xcode_select" -p > /dev/null 2>&1; }; then
-    err 00103 "no compiler: needs the Command Line Tools -- xcode-select --install"
+    err 00104 "no compiler: needs the Command Line Tools -- xcode-select --install"
   fi
   if [ ! -d "$HELPER_DIR" ]; then
     if [ "$(id -u)" = "0" ]; then run_echoed install -d -m 755 -o root -g wheel "$HELPER_DIR"
-    else run_echoed install -d -m 755 "$HELPER_DIR"; fi || err 00104 "cannot create '$HELPER_DIR'"
+    else run_echoed install -d -m 755 "$HELPER_DIR"; fi || err 00105 "cannot create '$HELPER_DIR'"
     msg "    > $HELPER_DIR (created: it did not exist -- macOS's place for root's helper programs)"
   fi
   PHASE="building the launcher -- nothing was installed yet"
   launcher_c > "$WORK/launcher.c"
   run_echoed "$c_cc" -O2 -Wall "-DMY_FDA_TARGET=\"$_t\"" "-DMY_FDA_NAME=\"$1\"" "-DMY_FDA_RUN_UID=$LAUNCHER_UID" ${USER_ARG:+"-DMY_FDA_USER=\"$USER_ARG\""} ${GROUP_ARG:+"-DMY_FDA_GROUP=\"$GROUP_ARG\""} \
     -o "$WORK/launcher" "$WORK/launcher.c" > "$WORK/cc.log" 2>&1 \
-    || err 00105 "cc failed: $(cat "$WORK/cc.log")"
+    || err 00106 "cc failed: $(cat "$WORK/cc.log")"
   [ "$(marker_of "$WORK/launcher")" = "$_t" ] \
-    || err 00106 "the built launcher does not carry its target marker -- not installed"
+    || err 00107 "the built launcher does not carry its target marker -- not installed"
   [ "$(user_of "$WORK/launcher")" = "$USER_ARG" ] \
-    || err 00107 "the built launcher does not carry its user marker ($USER_ARG) -- not installed"
+    || err 00108 "the built launcher does not carry its user marker ($USER_ARG) -- not installed"
   [ "$(group_of "$WORK/launcher")" = "$GROUP_ARG" ] \
-    || err 00108 "the built launcher does not carry its group marker ($GROUP_ARG) -- not installed"
+    || err 00109 "the built launcher does not carry its group marker ($GROUP_ARG) -- not installed"
   # cc only linker-signs, under the temp file's name: the Full Disk Access
   # pane takes such a file with + but loses it when dragged in (macOS 27,
   # 2026-10-26). A program with a real ad-hoc signature under its own name
   # is dragged in like any other program.
   run_echoed "$c_codesign" -s - -f -o runtime -i "my-fda-$1" "$WORK/launcher" > "$WORK/sign.log" 2>&1 \
-    || err 00109 "codesign failed: $(cat "$WORK/sign.log") -- not installed"
+    || err 00110 "codesign failed: $(cat "$WORK/sign.log") -- not installed"
   # 755: System Settings, running as the screen's user, loses a dragged-in
   # program that user cannot execute (2026-10-26); the launcher itself
   # refuses to run as anyone but root, so executing it grants nothing
   if [ "$(id -u)" = "0" ]; then run_echoed install -m 755 -o root -g wheel "$WORK/launcher" "$_l"
-  else run_echoed install -m 755 "$WORK/launcher" "$_l"; fi || err 00110 "cannot install '$_l'"
+  else run_echoed install -m 755 "$WORK/launcher" "$_l"; fi || err 00111 "cannot install '$_l'"
   msg "created $_l -> $_t${USER_ARG:+, as $USER_ARG${GROUP_ARG:+:$GROUP_ARG}} [marker ok]"
   msg "--> next: $US add $_l -- then point the LaunchDaemon's Program at it${USER_ARG:+ (and no UserName in it)}, and $US test $1"
 }
@@ -2087,12 +2107,12 @@ launcher_of() { # <NAME>
   _lo=$(launcher_path "$1")
   # a launcher from before 2026-10-22, named with a dot, still runs its job
   [ -e "$_lo" ] || [ ! -e "$HELPER_DIR/my-fda.$1" ] || _lo="$HELPER_DIR/my-fda.$1"
-  [ -e "$_lo" ] || err 00111 "no launcher '$1' ($_lo) -- $US status lists them"
+  [ -e "$_lo" ] || err 00112 "no launcher '$1' ($_lo) -- $US status lists them"
   printf '%s\n' "$_lo"
 }
 
 cmd_status() { # [NAME]
-  [ $# -le 1 ] || err 00112 "usage: $US status [<NAME>]"
+  [ $# -le 1 ] || err 00113 "usage: $US status [<NAME>]"
   if [ $# -eq 1 ]; then
     launcher_of "$1" > "$WORK/launchers" || exit 1
   else
@@ -2137,21 +2157,21 @@ cmd_status() { # [NAME]
 }
 
 cmd_test() { # <NAME>
-  [ $# -eq 1 ] || err 00113 "usage: $US test <NAME>"
+  [ $# -eq 1 ] || err 00114 "usage: $US test <NAME>"
   _l=$(launcher_of "$1") || exit 1
   daemons_to "$WORK/daemons"
   awk -F '\t' -v l="$_l" '$1 == l' "$WORK/daemons" > "$WORK/users"
   _k=$(wc -l < "$WORK/users" | tr -d ' ')
-  [ "$_k" != "0" ] || err 00114 "no LaunchDaemon in $LAUNCHD_DIR runs $_l -- set its Program to that path first"
-  [ "$_k" = "1" ] || err 00115 "$_k LaunchDaemons run $_l: $(cut -f 2 "$WORK/users" | tr '\n' ' ')-- start the one you mean: launchctl kickstart system/<label>"
+  [ "$_k" != "0" ] || err 00115 "no LaunchDaemon in $LAUNCHD_DIR runs $_l -- set its Program to that path first"
+  [ "$_k" = "1" ] || err 00116 "$_k LaunchDaemons run $_l: $(cut -f 2 "$WORK/users" | tr '\n' ' ')-- start the one you mean: launchctl kickstart system/<label>"
   _lb=$(cut -f 2 "$WORK/users"); _pl=$(cut -f 3 "$WORK/users")
   _as=$(user_of "$_l")
   if [ -n "$_as" ] && _un=$("$c_plutil" -extract UserName raw -o - "$_pl" 2>/dev/null); then
-    err 00116 "$_pl runs it as $_un, but $_l drops to $_as itself and must start as root -- take UserName out of the plist"
+    err 00117 "$_pl runs it as $_un, but $_l drops to $_as itself and must start as root -- take UserName out of the plist"
   fi
   PHASE="starting system/$_lb -- if it started, it runs on under launchd"
   if ! run_echoed "$c_launchctl" kickstart "system/$_lb" > "$WORK/kick" 2>&1; then
-    err 00117 "launchctl kickstart system/$_lb failed: $(cat "$WORK/kick") -- is it loaded? launchctl bootstrap system $_pl"
+    err 00118 "launchctl kickstart system/$_lb failed: $(cat "$WORK/kick") -- is it loaded? launchctl bootstrap system $_pl"
   fi
   _log=$("$c_plutil" -extract StandardErrorPath raw -o - "$_pl" 2>/dev/null) \
     || _log=$("$c_plutil" -extract StandardOutPath raw -o - "$_pl" 2>/dev/null) \
@@ -2161,9 +2181,9 @@ cmd_test() { # <NAME>
   msg "--> when it ends: launchctl print system/$_lb | grep 'last exit code'"
 }
 
-cmd_destroy() { # [go] <NAME>
-  _go=0; [ "${1:-}" = "go" ] && { _go=1; shift; }
-  [ $# -eq 1 ] || err 00118 "usage: $US destroy [go] <NAME>"
+cmd_destroy() { # <NAME> [go]
+  go_last destroy "$@"; eval "set -- $_args"
+  [ $# -eq 1 ] || err 00119 "usage: $US destroy <NAME> [go]"
   _l=$(launcher_of "$1") || exit 1
   PHASE="reading the grants -- nothing was changed"
   grants_to "$WORK/all"
@@ -2175,12 +2195,12 @@ cmd_destroy() { # [go] <NAME>
   say "used by   ${_u:-unused}"
   [ -n "$_u" ] && say "    > that job fails once the launcher is gone -- point its Program elsewhere first"
   if [ "$_go" = "0" ]; then
-    say "--> nothing changed -- '$US destroy go $1' deletes the launcher and its grant"
+    say "--> nothing changed -- '$US destroy $1 go' deletes the launcher and its grant"
     return 0
   fi
   [ -s "$WORK/sel" ] && take_away "$WORK/sel"
   PHASE="deleting the launcher -- its grant is already gone"
-  run_echoed rm -f "$_l" || err 00119 "cannot delete '$_l'"
+  run_echoed rm -f "$_l" || err 00120 "cannot delete '$_l'"
   if [ -s "$WORK/sel" ]; then
     msg "destroyed $_l, its grant $TOOK -- TCC.db backup: $BACKUP_FILE"
   else
@@ -2288,7 +2308,7 @@ _my-fda() {
         cleanup|reset) _values 'act' go ;;
         create)  _arguments '--user[the user the target runs as]:user:_users' \\
                    '--group[that user'"'"'s primary group instead]:group:_groups' '*:target:_files' ;;
-        destroy) _describe 'launcher' names; _values 'act' go ;;
+        destroy) if (( CURRENT == 2 )); then _describe 'launcher' names; elif (( CURRENT == 3 )); then _values 'act' go; fi ;;
         status|test) _describe 'launcher' names ;;
       esac ;;
   esac
@@ -2510,7 +2530,7 @@ t_remove_without_go_changes_nothing() {
 t_remove_go_takes_only_the_named_and_backs_up() {
   t_grant 1 "$T_DIR/nope"; t_grant 1 "$T_DIR/bin/tool"; t_grant 0 com.known.app
   t_grant 1 "$T_DIR/nope" 2 kTCCServiceCamera
-  _o=$(cmd_remove go "$(t_id 1 "$T_DIR/nope")" 2>&1)
+  _o=$(cmd_remove "$(t_id 1 "$T_DIR/nope")" go 2>&1)
   _left=$("$c_sqlite3" "$TCC_DB" "select client from access where service='$SERVICE' order by client;" | tr '\n' ' ')
   _cam=$("$c_sqlite3" "$TCC_DB" "select count(*) from access where service='kTCCServiceCamera';")
   _bk=$(find "$BACKUP_DIR" -name 'TCC.db.*' 2>/dev/null | head -n 1)
@@ -2538,19 +2558,19 @@ t_remove_empty_pipe_is_nothing_to_do() {
 }
 t_remove_unknown_id_changes_nothing() {
   t_grant 1 "$T_DIR/nope"
-  _o=$(cmd_remove go "$(t_id 1 "$T_DIR/nope")" abcdef 2>&1); _rc=$?
+  _o=$(cmd_remove "$(t_id 1 "$T_DIR/nope")" abcdef go 2>&1); _rc=$?
   if [ "$_rc" != "0" ] && [ "$(t_count)" = "1" ] && [ ! -d "$BACKUP_DIR" ]; then t_pass; else t_fail "rc $_rc count $(t_count), '$_o'"; fi
 }
 t_remove_quote_in_client_deletes_that_one() {
   t_grant 1 "$T_DIR/it's gone"; t_grant 1 "$T_DIR/it"
   [ "$(t_count)" = "2" ] || { t_fail "setup: $(t_count) grant(s), want 2"; return; }
-  _o=$(cmd_remove go "$(t_id 1 "$T_DIR/it's gone")" 2>&1)
+  _o=$(cmd_remove "$(t_id 1 "$T_DIR/it's gone")" go 2>&1)
   _left=$("$c_sqlite3" "$TCC_DB" "select client from access;")
   if [ "$_left" = "$T_DIR/it" ]; then t_pass; else t_fail "left '$_left', '$_o'"; fi
 }
 t_installed_app_goes_through_tccutil() {
   t_grant 0 com.known.app; t_grant 1 "$T_DIR/bin/tool"
-  _o=$(cmd_remove go "$(t_id 0 com.known.app)" 2>&1)
+  _o=$(cmd_remove "$(t_id 0 com.known.app)" go 2>&1)
   _left=$("$c_sqlite3" "$TCC_DB" "select client from access;")
   _log=$(cat "$T_DIR/stub/tccutil.log" 2>/dev/null)
   if [ "$_left" = "$T_DIR/bin/tool" ] && [ "$_log" = "reset SystemPolicyAllFiles com.known.app" ] && [ ! -e "$WORK/delete.sql" ] \
@@ -2624,7 +2644,7 @@ t_remove_recommended_takes_what_list_marks_remove() {
 }
 t_remove_recommended_refuses_ids_and_other_commands() {
   t_grant 1 /bin/sh; _bad=""
-  ( RECOMMENDED=1; cmd_remove go "$(t_id 1 /bin/sh)" ) > /dev/null 2>&1 && _bad="$_bad ids"
+  ( RECOMMENDED=1; cmd_remove "$(t_id 1 /bin/sh)" go ) > /dev/null 2>&1 && _bad="$_bad ids"
   [ "$(t_count)" = "1" ] || _bad="$_bad took"
   _o=$("$(self_path)" --recommended list 2>&1) && _bad="$_bad list"
   case "$_o" in *"--recommended goes with remove"*) ;; *) _bad="$_bad '$_o'" ;; esac
@@ -2689,7 +2709,7 @@ t_extension_grant_is_listed_and_not_taken_away() {
   _l=$(QUIET=1 cmd_list)
   _id=$(printf '%s\n' "$_l" | awk -F '\t' '/com.example.es/ { print $1 }')
   case "$_l" in *"com.example.es"*"system extension"*) ;; *) t_fail "list '$_l'"; return ;; esac
-  _o=$(cmd_remove go "$_id" 2>&1); _rc=$?
+  _o=$(cmd_remove "$_id" go 2>&1); _rc=$?
   _es=$("$c_sqlite3" "$TCC_DB" "select count(*) from access where service='$SERVICE_ES';")
   if [ "$_rc" != "0" ] && [ "$_es" = "1" ] && [ ! -d "$BACKUP_DIR" ]; then t_pass; else t_fail "rc $_rc es $_es, '$_o'"; fi
 }
@@ -3668,7 +3688,7 @@ t_old_dotted_launcher_still_runs_its_job_and_is_flagged() {
   _a=$( (cmd_add "$HELPER_DIR/my-fda.old") < /dev/null 2>&1); _rc=$?
   case "$_s" in *"old name (a dot)"*"rebuild as my-fda-old"*) ;; *) t_fail "status '$_s'"; return ;; esac
   if [ "$_log" = "kickstart system/org.test.old" ] && [ "$_rc" != 0 ] && [ ! -e "$T_DIR/stub/open.log" ] \
-     && case "$_a" in *"named with a dot"*"destroy go old"*) true ;; *) false ;; esac
+     && case "$_a" in *"named with a dot"*"destroy old go"*) true ;; *) false ;; esac
   then t_pass; else t_fail "test '$_t' launchctl '$_log', add rc $_rc '$_a'"; fi
 }
 t_create_takes_its_name_from_the_target() {
@@ -3744,9 +3764,28 @@ t_destroy_shows_then_go_deletes_launcher_and_grant() {
   t_fake_launcher job "$T_DIR/bin/tool"; t_grant 1 "$HELPER_DIR/my-fda-job"; t_grant 1 "$T_DIR/bin/tool"
   _o=$(cmd_destroy job 2>&1)
   [ -e "$HELPER_DIR/my-fda-job" ] && [ "$(t_count)" = "2" ] || { t_fail "destroy without go changed something: '$_o'"; return; }
-  _o=$(cmd_destroy go job 2>&1)
+  _o=$(cmd_destroy job go 2>&1)
   _left=$("$c_sqlite3" "$TCC_DB" "select client from access;")
   if [ ! -e "$HELPER_DIR/my-fda-job" ] && [ "$_left" = "$T_DIR/bin/tool" ]; then t_pass; else t_fail "left '$_left', '$_o'"; fi
+}
+# go is the last word (ada, 2026-12-08: my-ai --install ran 'my-fda destroy
+# my-ai-master go' and got usage error 118, usage: destroy [go] <NAME>): the name
+# first, go last, rc 0; go before the name is refused, naming the line meant,
+# and changes nothing. remove alike: its IDs first, and without go shows '<id> go'.
+t_go_is_the_last_word() {
+  t_fake_launcher my-ai-master "$T_DIR/bin/tool"; t_grant 1 "$HELPER_DIR/my-fda-my-ai-master"; t_grant 1 "$T_DIR/nope"
+  _nid=$(t_id 1 "$T_DIR/nope")
+  _a=$( (cmd_destroy go my-ai-master) 2>&1); _ra=$?
+  _b=$( (cmd_remove go "$_nid") 2>&1); _rb=$?
+  [ -e "$HELPER_DIR/my-fda-my-ai-master" ] && [ "$(t_count)" = "2" ] || { t_fail "go first changed something: '$_a' / '$_b'"; return; }
+  case "$_ra|$_a" in 1*"you mean: $US destroy my-ai-master go"*) ;; *) t_fail "destroy go first: rc $_ra '$_a'"; return ;; esac
+  case "$_rb|$_b" in 1*"you mean: $US remove $_nid go"*) ;; *) t_fail "remove go first: rc $_rb '$_b'"; return ;; esac
+  _pa=$( (cmd_destroy my-ai-master) 2>&1)
+  _pb=$( (cmd_remove "$_nid") 2>&1)
+  case "$_pa" in *"$US destroy my-ai-master go"*) ;; *) t_fail "destroy plan: '$_pa'"; return ;; esac
+  case "$_pb" in *"$US remove $_nid go"*) ;; *) t_fail "remove plan: '$_pb'"; return ;; esac
+  _o=$( (cmd_destroy my-ai-master go) 2>&1); _rc=$?
+  if [ "$_rc" = "0" ] && [ ! -e "$HELPER_DIR/my-fda-my-ai-master" ] && [ "$(t_count)" = "1" ]; then t_pass; else t_fail "rc $_rc count $(t_count) '$_o'"; fi
 }
 t_list_refuses_without_root() {
   [ "$(id -u)" = "0" ] && { t_pass; return; }
@@ -4077,7 +4116,7 @@ run_list() {
                 t_old_dotted_launcher_still_runs_its_job_and_is_flagged t_new_launcher_has_no_dot_in_its_name \
                 t_create_takes_its_name_from_the_target t_launcher_is_signed_under_its_own_name \
                 t_launcher_refuses_to_run_as_anyone_but_root t_launcher_takes_no_injected_code \
-                t_test_refuses_unused_and_ambiguous t_destroy_shows_then_go_deletes_launcher_and_grant \
+                t_test_refuses_unused_and_ambiguous t_destroy_shows_then_go_deletes_launcher_and_grant t_go_is_the_last_word \
                 t_list_refuses_without_root t_old_config_takes_new_keys_from_the_defaults \
                 t_config_setting_a_key_empty_names_it \
                 t_default_config_has_every_key t_config_offer_names_only_searched_paths t_site_conf_gives_the_bases_the_search_and_the_offer t_site_conf_behind_a_closed_folder_or_a_dangling_link_is_an_error t_site_conf_refused_by_the_system_is_an_error_whatever_the_mode_bits t_config_reads_global_then_local t_install_records_whether_tcc_db_can_be_written t_install_without_full_disk_access_records_nothing t_install_creates_the_local_config_or_uses_the_one_read \
@@ -4095,7 +4134,7 @@ run_tests() { # [FILTER] | --titles FILE -- TAP-style: "1..N" first, then "ok K 
   # gate never passes on a test it did not run.
   if [ "${1:-}" = "--titles" ]; then
     _rt_e=$( { : < "${2:-}"; } 2>&1 ) \
-      || err 00120 "--run-tests --titles needs a file of test titles, one per line: '${2:-}' cannot be read -- the system says: ${_rt_e##*: }"
+      || err 00121 "--run-tests --titles needs a file of test titles, one per line: '${2:-}' cannot be read -- the system says: ${_rt_e##*: }"
   fi
   # Each test builds its own world, so the selected tests are dealt
   # round-robin into BLOCKS, one process per core, run in parallel (the
@@ -4169,19 +4208,19 @@ while [ "$_n" -gt 0 ]; do
     --stamp-version)  stamp_version; exit $? ;;
     -V|--verbose)     VRB=1 ;;
     -Q|--quiet)       QUIET=1 ;;
-    --config)         [ "$_n" -ge 1 ] || err 00121 "--config needs a file"; CONFIG_ARG="$1"; shift; _n=$((_n - 1)) ;;
+    --config)         [ "$_n" -ge 1 ] || err 00122 "--config needs a file"; CONFIG_ARG="$1"; shift; _n=$((_n - 1)) ;;
     --config=*)       CONFIG_ARG="${_a#--config=}" ;;
-    --user)           [ "$_n" -ge 1 ] || err 00122 "--user needs a user name"; USER_ARG="$1"; shift; _n=$((_n - 1)) ;;
+    --user)           [ "$_n" -ge 1 ] || err 00123 "--user needs a user name"; USER_ARG="$1"; shift; _n=$((_n - 1)) ;;
     --user=*)         USER_ARG="${_a#--user=}" ;;
-    --group)          [ "$_n" -ge 1 ] || err 00123 "--group needs a group name"; GROUP_ARG="$1"; shift; _n=$((_n - 1)) ;;
+    --group)          [ "$_n" -ge 1 ] || err 00124 "--group needs a group name"; GROUP_ARG="$1"; shift; _n=$((_n - 1)) ;;
     --group=*)        GROUP_ARG="${_a#--group=}" ;;
     --recommended)    RECOMMENDED=1 ;;
     --catch)          CATCH=1 ;;
-    --service)        [ "$_n" -ge 1 ] || err 00124 "--service needs a service: a part of its name (RemovableVolumes), or all"; SERVICE_SEL="$1"; shift; _n=$((_n - 1)) ;;
+    --service)        [ "$_n" -ge 1 ] || err 00125 "--service needs a service: a part of its name (RemovableVolumes), or all"; SERVICE_SEL="$1"; shift; _n=$((_n - 1)) ;;
     --service=*)      SERVICE_SEL="${_a#--service=}" ;;
-    --since)          [ "$_n" -ge 1 ] || err 00125 "--since needs a local time, YYYY-MM-DD HH:MM:SS"; SINCE_ARG="$1"; shift; _n=$((_n - 1)) ;;
+    --since)          [ "$_n" -ge 1 ] || err 00126 "--since needs a local time, YYYY-MM-DD HH:MM:SS"; SINCE_ARG="$1"; shift; _n=$((_n - 1)) ;;
     --since=*)        SINCE_ARG="${_a#--since=}" ;;
-    --until)          [ "$_n" -ge 1 ] || err 00126 "--until needs a local time, YYYY-MM-DD HH:MM:SS"; UNTIL_ARG="$1"; shift; _n=$((_n - 1)) ;;
+    --until)          [ "$_n" -ge 1 ] || err 00127 "--until needs a local time, YYYY-MM-DD HH:MM:SS"; UNTIL_ARG="$1"; shift; _n=$((_n - 1)) ;;
     --until=*)        UNTIL_ARG="${_a#--until=}" ;;
     --create-config)  if [ "$_n" -ge 1 ] && [ "${1#-}" = "$1" ]; then create_config "$1"; else create_config; fi; exit 0 ;;
     --create-config=*) create_config "${_a#--create-config=}"; exit 0 ;;
@@ -4192,8 +4231,8 @@ while [ "$_n" -gt 0 ]; do
                       esac ;;
     --install)        INSTALL=1 ;;
     --list|--denied|--add|--remove|--cleanup|--reset|--create|--destroy|--status|--test)
-                      err 00127 "no such option; you mean \`$US ${_a#--}\`" ;;
-    -*)               err 00128 "unknown option '$_a' (--help)" ;;
+                      err 00128 "no such option; you mean \`$US ${_a#--}\`" ;;
+    -*)               err 00129 "unknown option '$_a' (--help)" ;;
     *)                set -- "$@" "$_a" ;;
   esac
 done
@@ -4202,25 +4241,25 @@ done
 CMD="${1:-}"; [ $# -gt 0 ] && shift
 case "$CMD" in
   list|denied|add|remove|cleanup|reset|create|destroy|status|test) ;;
-  rm)  err 00129 "no such command; you mean \`$US remove\`" ;;
-  install) err 00130 "no such command; you mean \`$US --install\`" ;;
+  rm)  err 00130 "no such command; you mean \`$US remove\`" ;;
+  install) err 00131 "no such command; you mean \`$US --install\`" ;;
   "")  [ "$INSTALL" = "1" ] || { usage 1>&2; exit 1; } ;;
-  *)   err 00131 "unknown command '$CMD' (--help)" ;;
+  *)   err 00132 "unknown command '$CMD' (--help)" ;;
 esac
-[ "$INSTALL" = "0" ] || [ -z "$CMD" ] || err 00132 "--install goes alone -- it records what this machine lets my-fda do"
-[ -z "$USER_ARG" ] || [ "$CMD" = create ] || err 00133 "--user goes with create -- the user a new launcher runs its target as"
-[ -z "$GROUP_ARG" ] || [ "$CMD" = create ] || err 00134 "--group goes with create -- with --user, the primary group a new launcher takes"
-[ "$CATCH" = "0" ] || [ "$CMD" = denied ] || err 00135 "--catch goes with denied -- it waits for the next refused check"
-[ -z "$SERVICE_SEL" ] || [ "$CMD" = denied ] || [ "$CMD" = list ] || err 00136 "--service goes with denied or list -- the TCC services whose refusals it reports, or whose grants it lists"
-[ -z "$SINCE_ARG" ] || [ "$CMD" = denied ] || err 00137 "--since goes with denied -- the local time its window starts at"
-[ -z "$UNTIL_ARG" ] || [ "$CMD" = denied ] || err 00138 "--until goes with denied -- with --since, the local time its window ends at"
-[ "$RECOMMENDED" = "0" ] || [ "$CMD" = remove ] || err 00139 "--recommended goes with remove -- the grants '$US list' marks '$TO_REMOVE'"
+[ "$INSTALL" = "0" ] || [ -z "$CMD" ] || err 00133 "--install goes alone -- it records what this machine lets my-fda do"
+[ -z "$USER_ARG" ] || [ "$CMD" = create ] || err 00134 "--user goes with create -- the user a new launcher runs its target as"
+[ -z "$GROUP_ARG" ] || [ "$CMD" = create ] || err 00135 "--group goes with create -- with --user, the primary group a new launcher takes"
+[ "$CATCH" = "0" ] || [ "$CMD" = denied ] || err 00136 "--catch goes with denied -- it waits for the next refused check"
+[ -z "$SERVICE_SEL" ] || [ "$CMD" = denied ] || [ "$CMD" = list ] || err 00137 "--service goes with denied or list -- the TCC services whose refusals it reports, or whose grants it lists"
+[ -z "$SINCE_ARG" ] || [ "$CMD" = denied ] || err 00138 "--since goes with denied -- the local time its window starts at"
+[ -z "$UNTIL_ARG" ] || [ "$CMD" = denied ] || err 00139 "--until goes with denied -- with --since, the local time its window ends at"
+[ "$RECOMMENDED" = "0" ] || [ "$CMD" = remove ] || err 00140 "--recommended goes with remove -- the grants '$US list' marks '$TO_REMOVE'"
 
 need_root
 load_config
 install_zsh_completion
 _tmp_dir=${TMPDIR:-/tmp}; _tmp_dir=${_tmp_dir%/}; : "${_tmp_dir:=/}"
-WORK=$(mktemp -d "$_tmp_dir/my-fda.XXXXXX") || err 00140 "mktemp failed"
+WORK=$(mktemp -d "$_tmp_dir/my-fda.XXXXXX") || err 00141 "mktemp failed"
 interrupt_traps
 printf '%s\n' "$$" > "$WORK/pid"
 cleanup_stale_work
