@@ -881,7 +881,7 @@ still_there() { # <FILE>
 take_away() { # <FILE>
   backup_tcc
   grants_to "$WORK/before"          # to tell, afterwards, what went that was NOT asked for
-  VIA_TCC=0; VIA_SQL=0; VIA_HAND=0
+  VIA_TCC=0; VIA_SQL=0; VIA_HAND=0; NO_WAIT=""
   : > "$WORK/rest"
   PHASE="taking grants away -- TCC.db backup: $BACKUP_FILE; '$US list' shows what is gone"
   while IFS= read -r _line; do
@@ -933,7 +933,7 @@ take_away() { # <FILE>
   fi
   if [ "$REMAINING" != "0" ]; then
     render < "$WORK/left" | sed 's/^/    /' 1>&2
-    err 00043 "$REMAINING grant(s) still there $TOOK -- TCC.db backup: $BACKUP_FILE"
+    err 00043 "$REMAINING grant(s) still there $TOOK$NO_WAIT -- TCC.db backup: $BACKUP_FILE"
   fi
   [ -s "$WORK/other" ] && err 00044 "$(wc -l < "$WORK/other" | tr -d ' ') grant(s) taken away that were not asked for -- see above; TCC.db backup: $BACKUP_FILE"
   return 0
@@ -995,6 +995,12 @@ guide_wait() {
     PHASE="waiting for grants to be taken away by hand -- TCC.db backup: $BACKUP_FILE; '$US list' shows what is gone"
     printf '    > press Return when they are gone: '
     read -r _x < "$TTY"
+  else
+    # No terminal: what is counted next is counted NOW, before anyone could
+    # take a grant away. my-rollout runs a step without one (ada 2026-12-08
+    # 22:09: step f77efe counted "remaining 1" in the same second).
+    NO_WAIT="; not waited for: no terminal ($TTY) -- run it where someone can press Return (a rollout step: step_on_terminal $US ...)"
+    say "    > nobody to wait for: no terminal ($TTY) -- what is left is counted now"
   fi
 }
 
@@ -3838,6 +3844,22 @@ t_go_is_the_last_word() {
   _o=$( (cmd_destroy my-ai-master go) 2>&1); _rc=$?
   if [ "$_rc" = "0" ] && [ ! -e "$HELPER_DIR/my-fda-my-ai-master" ] && [ "$(t_count)" = "1" ]; then t_pass; else t_fail "rc $_rc count $(t_count) '$_o'"; fi
 }
+# No terminal to wait at (ada 2026-12-08 22:09, step f77efe: my-rollout runs a
+# step without one; 'my-fda destroy go my-ai-master' printed "take these 1
+# grant(s) away by hand", then at once "1 grant(s) still there ... remaining 1", with no word
+# that nobody had been waited for): the count says it was not waited for, and
+# how to run it so that it is.
+t_hand_removal_without_a_terminal_says_it_did_not_wait() {
+  [ "$(id -u)" = "0" ] && { echo "  SKIP  $T_NAME -- root writes a read-only file"; t_pass; return; }
+  t_fake_launcher my-ai-master "$T_DIR/bin/tool"; t_grant 1 "$HELPER_DIR/my-fda-my-ai-master"
+  chmod 444 "$TCC_DB"                                    # TCC.db cannot be written: by hand
+  _o=$( (cmd_destroy my-ai-master go) 2>&1); _rc=$?      # TTY: none (t_world)
+  chmod 644 "$TCC_DB"
+  case "$_rc|$_o" in
+    1*"take these 1 grant(s) away by hand"*"nobody to wait for: no terminal"*"1 grant(s) still there"*"remaining 1]; not waited for: no terminal"*"step_on_terminal $US"*) t_pass ;;
+    *) t_fail "rc $_rc '$_o'" ;;
+  esac
+}
 t_list_refuses_without_root() {
   [ "$(id -u)" = "0" ] && { t_pass; return; }
   _o=$(MY_FDA_CONFIG=/dev/null "$(self_path)" list 2>&1); _rc=$?
@@ -4168,6 +4190,7 @@ run_list() {
                 t_create_takes_its_name_from_the_target t_launcher_is_signed_under_its_own_name \
                 t_launcher_refuses_to_run_as_anyone_but_root t_launcher_takes_no_injected_code \
                 t_test_refuses_unused_and_ambiguous t_destroy_shows_then_go_deletes_launcher_and_grant t_go_is_the_last_word \
+                t_hand_removal_without_a_terminal_says_it_did_not_wait \
                 t_list_refuses_without_root t_old_config_takes_new_keys_from_the_defaults \
                 t_config_setting_a_key_empty_names_it \
                 t_default_config_has_every_key t_config_offer_names_only_searched_paths t_site_conf_gives_the_bases_the_search_and_the_offer t_site_conf_behind_a_closed_folder_or_a_dangling_link_is_an_error t_site_conf_refused_by_the_system_is_an_error_whatever_the_mode_bits t_config_reads_global_then_local t_install_records_whether_tcc_db_can_be_written t_install_without_full_disk_access_records_nothing t_install_creates_the_local_config_or_uses_the_one_read \
