@@ -7,8 +7,8 @@
 # away, and builds LAUNCHERS: tiny programs that hold the grant for a root
 # job and never change, so the grant lasts.
 
-SCRIPT_VERSION="0.3"
-SCRIPT_COMMIT="ee3f14d"
+SCRIPT_VERSION="0.4"
+SCRIPT_COMMIT="e683935"
 SCRIPT_RELEASE="v0.2-37-g8ad748b"
 
 US="${0##*/}"
