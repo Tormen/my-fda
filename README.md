@@ -125,8 +125,8 @@ selection goes through the pipe `list` is made for:
 - **A probe is not a refusal.** For a file, macOS asks Full Disk Access
   first and, when that is not allowed, the narrower protection in the
   caller's very next request (its msgID is `<caller pid>.<sequence>`,
-  whichever tccd answers). When that one is allowed for the same process,
-  within a second, nothing was refused: `denied` counts such probes in its
+  whichever tccd answers). When that one is allowed for the same process --
+  at once, or once the user answered macOS's prompt -- nothing was refused: `denied` counts such probes in its
   summary and shows them with `-V`. Over one observed day, a LaunchDaemon's
   python3.15 got Full Disk Access 0 120 times and its external volume
   allowed 196 times, by the console user's tccd -- no refusal at all.

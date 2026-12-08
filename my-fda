@@ -1356,10 +1356,11 @@ refusal_scope() { # [PROGRAM]
 # A PROBE: macOS asks Full Disk Access first and, when that is not allowed,
 # the narrower protection in its very next request -- the caller's msgID
 # is <caller pid>.<sequence>, whichever tccd answers. A Full Disk Access
-# answer that is not 2 is a probe when the caller's next sequence number,
-# within a second, is for the same accessing pid, another service, and
-# allowed: nothing was refused. So such an answer is held until the
-# caller's next one.
+# answer that is not 2 is a probe when the caller's next sequence number
+# is for the same accessing pid, another service, and allowed -- at once,
+# or when the user answered macOS's prompt for it: nothing was refused. So
+# such an answer is held until that request is answered, or until a later
+# one of its caller is while it was not put to the user.
 # `refusals catch` reads `log stream` instead and, at each refusal, prints
 # the refused process and its parents -- looked at as the check ends, while
 # it may still run, since tccd's line names no parent -- then the files it
@@ -1547,6 +1548,7 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
       p = $4; sub(/^tccd\[/, "", p); sub(/:.*/, "", p); tpu[p] = field("tccd_uid", $0)   # which tccd a tccd pid is
     }
     $6 == "AUTHREQ_CTX:"         { s[key()] = field("service", $0) }
+    $6 == "AUTHREQ_PROMPTING:"   { a = $0; sub(/.*msgID=/, "", a); sub(/[, ].*/, "", a); asked[a] = 1 }   # put to the user: its answer waits for the click
     $6 == "AUTHREQ_SUBJECT:"     { c[key()] = field("subject", $0) }
     $6 == "AUTHREQ_ATTRIBUTION:" {
       k = key(); b = block("accessing")
@@ -1567,18 +1569,25 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
       # tccd and msgID are the handle to look it up by
       if (s[k] == "") OP[n] = "tccd[" k "]"
       delete u[k]; delete s[k]; delete c[k]; delete v[k]; delete pd[k]; delete uu[k]; delete rp[k]; delete idn[k]
-      S = SN[n]
-      if (S in pend) {                 # the answer held for this caller: a probe, or refused
-        p = pend[S]; delete pend[S]
-        if (SQ[n] + 0 == SQ[p] + 1 && PD[n] == PD[p] && SV[n] != svc && AV[n] == "2" && D[n] == D[p] && SS[n] - SS[p] <= 1)
-          emit(p, "probe", n)
-        else emit(p, "refused", 0)
-        forget(p)
+      # each held answer this one settles: its very next request (a probe,
+      # or refused), or a later one of its caller while that request was
+      # not put to the user (refused: it never came)
+      gone = ""
+      for (e in pend) {
+        p = pend[e]
+        if (e == m) {
+          if (PD[n] == PD[p] && SV[n] != svc && AV[n] == "2") emit(p, "probe", n)
+          else emit(p, "refused", 0)
+        } else if (SN[n] == SN[p] && SQ[n] + 0 > SQ[p] + 1 && !(e in asked)) emit(p, "refused", 0)
+        else continue
+        gone = gone " " e; forget(p)
       }
+      ng = split(gone, ge, " "); for (i = 1; i <= ng; i++) { delete pend[ge[i]]; delete asked[ge[i]] }
+      delete asked[m]
       if (AV[n] != "2") {
         rec[PD[n]] = D[n]; rsec[PD[n]] = SS[n]   # for the kernel line that follows it
         if (catch != "" && wanted(n)) snap(n)
-        if (SV[n] == svc) { pend[S] = n; next }
+        if (SV[n] == svc) { pend[SN[n] "." (SQ[n] + 1)] = n; next }
         emit(n, "refused", 0)
       }
       forget(n)
@@ -3038,6 +3047,48 @@ t_denied_a_probe_needs_the_very_next_allowed_request_of_that_process() {
   case "$_o" in *"SystemPolicyAllFiles  "*"denied[0] reason[5]"*"tccd system[0]"*) ;; *) t_fail "narrower refused, Full Disk Access: '$_o'"; return ;; esac
   case "$_o" in *"SystemPolicyRemovableVolumes  denied[0] reason[2]  tccd tester[1001]"*) t_pass ;; *) t_fail "narrower refused: '$_o'" ;; esac
 }
+# 2026-12-07 20:53:29 on macado: node ran rsync, the system tccd said Full
+# Disk Access 0, and the caller's very next request (sandboxd 174, sequence
+# 2839) was the Downloads folder -- which macOS ASKED the user about, and
+# uid 1001's tccd allowed 2.3 s later, when the user clicked: a probe as
+# much as one answered at once. The ATTRIBUTION, SUBJECT and PROMPTING lines
+# are as logged; the look that captured them asked only for lines naming
+# node or rsync, so the REQUEST, CTX and RESULT lines are completed here
+# from what `my-fda denied` reported of the same checks. With an argument,
+# sandboxd's next request (2840, another process) is answered while the
+# prompt waits, as sandboxd serves every sandboxed process.
+t_real_prompted_probe() { # [interleave]
+  _nd=/opt/homebrew/Cellar/node/26.14.0_2/bin/node
+  _a="attribution={responsible={TCCDProcess: identifier=node, pid=48521, auid=1001, euid=1001, responsible_path=$_nd, binary_path=$_nd}, accessing={TCCDProcess: identifier=rsync-555549447c19484d88bc3bb0bb59f1c8943a96bf, pid=48538, auid=1001, euid=1001, binary_path=/opt/homebrew/Cellar/rsync/3.5.2/bin/rsync}, requesting={TCCDProcess: identifier=com.apple.sandboxd, pid=174, auid=0, euid=0, binary_path=/usr/libexec/sandboxd}, },"
+  printf '%s\n' \
+    "2026-12-07 20:53:29.786 Df tccd[181:9d413b] [com.apple.TCC:access] REQUEST: tccd_uid=0, sender_pid=174, sender_uid=0, sender_auid=-1, function=TCCAccessRequest, msgID=174.2838" \
+    "2026-12-07 20:53:29.786 Df tccd[181:9d413b] [com.apple.TCC:access] AUTHREQ_CTX: msgID=174.2838, function=TCCAccessRequest, service=kTCCServiceSystemPolicyAllFiles, preflight=yes, query=1, client_dict=(null), daemon_dict=<private>" \
+    "2026-12-07 20:53:29.787 Df tccd[181:9d413b] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=174.2838, $_a" \
+    "2026-12-07 20:53:29.789 Df tccd[181:9d413b] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=174.2838, subject=$_nd," \
+    "2026-12-07 20:53:29.791 Df tccd[181:9d413b] [com.apple.TCC:access] AUTHREQ_RESULT: msgID=174.2838, authValue=0, authReason=5, authVersion=1, desired_auth=0, error=(null)," \
+    "2026-12-07 20:53:29.792 Df tccd[2690:9d3b4f] [com.apple.TCC:access] REQUEST: tccd_uid=1001, sender_pid=174, sender_uid=0, sender_auid=-1, function=TCCAccessRequest, msgID=174.2839" \
+    "2026-12-07 20:53:29.792 Df tccd[2690:9d3b4f] [com.apple.TCC:access] AUTHREQ_CTX: msgID=174.2839, function=TCCAccessRequest, service=kTCCServiceSystemPolicyDownloadsFolder, preflight=no, query=1, client_dict=(null), daemon_dict=<private>" \
+    "2026-12-07 20:53:29.793 Df tccd[2690:9d3b4f] [com.apple.TCC:access] AUTHREQ_ATTRIBUTION: msgID=174.2839, $_a" \
+    "2026-12-07 20:53:29.796 Df tccd[2690:9d3b4f] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=174.2839, subject=$_nd," \
+    "2026-12-07 20:53:29.798 Df tccd[2690:9d3b4f] [com.apple.TCC:access] AUTHREQ_PROMPTING: msgID=174.2839, service=kTCCServiceSystemPolicyDownloadsFolder, subject=Sub:{$_nd}Resp:{TCCDProcess: identifier=node, pid=48521, auid=1001, euid=1001, responsible_path=$_nd, binary_path=$_nd},"
+  [ -z "${1:-}" ] || printf '%s\n' \
+    "2026-12-07 20:53:30.500 Df tccd[2690:9d3b50] [com.apple.TCC:access] REQUEST: tccd_uid=1001, sender_pid=174, sender_uid=0, sender_auid=-1, function=TCCAccessRequest, msgID=174.2840" \
+    "2026-12-07 20:53:30.500 Df tccd[2690:9d3b50] [com.apple.TCC:access] AUTHREQ_CTX: msgID=174.2840, function=TCCAccessRequest, service=kTCCServiceSystemPolicyDocumentsFolder, preflight=no, query=1, client_dict=(null), daemon_dict=<private>" \
+    "2026-12-07 20:53:30.501 Df tccd[2690:9d3b50] [com.apple.TCC:access] AUTHREQ_SUBJECT: msgID=174.2840, subject=/usr/bin/other," \
+    "2026-12-07 20:53:30.502 Df tccd[2690:9d3b50] [com.apple.TCC:access] AUTHREQ_RESULT: msgID=174.2840, authValue=2, authReason=2, authVersion=1, desired_auth=0, error=(null),"
+  printf '%s\n' \
+    "2026-12-07 20:53:32.140 Df tccd[2690:9d3b4f] [com.apple.TCC:access] AUTHREQ_RESULT: msgID=174.2839, authValue=2, authReason=2, authVersion=1, desired_auth=0, error=(null),"
+}
+t_denied_a_probe_the_user_was_asked_about_is_no_refusal() {
+  for _x in "" interleave; do
+    t_real_prompted_probe "$_x" > "$T_DIR/tccd.log"
+    _o=$(cmd_denied 2>&1)
+    case "$_o" in *"nothing refused in the last 1d"*"; 1 probe(s) a narrower grant then allowed (-V)"*) ;; *) t_fail "default ($_x): '$_o'"; return ;; esac
+    _o=$(VRB=1 cmd_denied 2>&1)
+    case "$_o" in *"node  SystemPolicyAllFiles  denied[0] reason[5]  tccd system[0]  1x  first 2026-12-07 20:53:29"*"probe: then SystemPolicyDownloadsFolder allowed[2] reason[2] by tccd tester[1001]"*) ;; *) t_fail "-V ($_x): '$_o'"; return ;; esac
+  done
+  t_pass
+}
 # tccd's answer with no request lines for it (macado, 2026-11-12 14:13:29):
 # a refusal of nothing it can name, so nothing to act on -- left out like a
 # probe, counted, shown with -V: no empty pane pointer, the tccd and msgID
@@ -4098,7 +4149,7 @@ run_list() {
                 t_denied_passes_the_window_and_refuses_a_bad_one t_denied_tells_an_ssh_login_from_a_job_with_no_parent \
     t_denied_catch_shows_the_refused_process_and_its_parents t_denied_catch_takes_no_window_and_goes_with_denied_only \
     t_list_points_a_refused_tool_at_its_job_not_at_remove \
-    t_denied_a_probe_a_narrower_grant_allowed_is_no_refusal t_denied_a_probe_needs_the_very_next_allowed_request_of_that_process t_denied_an_answer_without_its_request_says_so t_denied_a_subject_without_its_request_says_so t_denied_an_attributed_answer_without_its_request_is_not_listed \
+    t_denied_a_probe_a_narrower_grant_allowed_is_no_refusal t_denied_a_probe_needs_the_very_next_allowed_request_of_that_process t_denied_a_probe_the_user_was_asked_about_is_no_refusal t_denied_an_answer_without_its_request_says_so t_denied_a_subject_without_its_request_says_so t_denied_an_attributed_answer_without_its_request_is_not_listed \
     t_denied_selects_the_services t_denied_takes_a_program_by_name_or_path t_denied_reports_without_the_grants \
     t_denied_reports_a_refusal_tccd_never_answered t_denied_a_no_answer_from_a_launcher_asks_for_no_launcher t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher t_denied_a_no_answer_for_apples_own_says_so t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second \
     t_denied_service_part_leaves_out_an_unknown_service t_denied_since_reads_from_a_local_time t_denied_until_ends_a_since_window \
