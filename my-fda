@@ -379,9 +379,11 @@ SHELLS="/bin/sh /bin/bash /bin/zsh /bin/dash /bin/ksh /bin/tcsh /bin/csh"
 # only keeps create off a version path: /opt/homebrew/bin/x is its target.)
 BREW_TREES="/opt/homebrew /usr/local/Cellar /usr/local/Caskroom /usr/local/Homebrew"
 
-# General tools, by file name (shell patterns): whatever runs one gets full
-# disk access too -- a job that needs it gets a launcher instead.
-GENERAL_TOOLS="curl wget git python python[0-9]* perl perl[0-9]* ruby node env osascript php lua tclsh* expect"
+# General tools, by file name or app id (shell patterns): whatever runs one
+# gets full disk access too -- a job that needs it gets a launcher instead.
+# macOS names Python by its app id, org.python.python, when the program it
+# refuses is the Python.app inside Python.framework (Homebrew's, python.org's).
+GENERAL_TOOLS="curl wget git python python[0-9]* org.python.python perl perl[0-9]* ruby node env osascript php lua tclsh* expect"
 
 # The commands my-fda runs.
 c_sqlite3="/usr/bin/sqlite3"
@@ -618,6 +620,7 @@ classify() {
       "$SERVICE")    ;;
       *)             _idk="${_sv#kTCCService}$_t" ;;   # list --service: its own ID per service
     esac
+    _f=""
     if [ "$_sv" != "$SERVICE" ]; then
       :
     elif [ "$_t" = "1" ]; then
@@ -625,16 +628,9 @@ classify() {
         _n="GONE $TO_REMOVE"
       else
         _f=$(grant_flag "$_c")
-        # Switched off, such a row grants nothing: macOS wrote it when it
-        # refused the program, and writes it again at the next refusal --
-        # taking it away only hides which job still runs the program.
-        if [ -n "$_f" ] && [ "$_a" = "0" ]; then
-          _n="$_f; refused, and macOS writes this row back at each refusal -> find the job running it ($US denied --catch), give that a launcher"
-        elif [ -n "$_f" ]; then
-          _n="$_f $TO_REMOVE; its job gets a launcher ($US create)"
-        fi
       fi
     elif [ "$_t" = "0" ]; then
+      _f=$(grant_flag "$_c")      # an app id GENERAL_TOOLS names (org.python.python)
       # Spotlight off would make every app look gone: ask it about Finder first.
       if [ -z "$_spot" ]; then
         if [ -n "$(app_path com.apple.finder)" ]; then _spot=on; else _spot=off; fi
@@ -662,6 +658,14 @@ classify() {
       fi
     else
       _n="unknown client type [$_t]"
+    fi
+    # Switched off, such a row grants nothing: macOS wrote it when it
+    # refused the program, and writes it again at the next refusal --
+    # taking it away only hides which job still runs the program.
+    if [ -n "$_f" ] && [ "$_a" = "0" ]; then
+      _n="$_f; refused, and macOS writes this row back at each refusal -> find the job running it ($US denied --catch), give that a launcher"
+    elif [ -n "$_f" ]; then
+      _n="$_f $TO_REMOVE; its job gets a launcher ($US create)"
     fi
     [ "$_sv" = "mdm" ] && _sv=$SERVICE
     _db=${_db:-system}
@@ -2958,6 +2962,19 @@ t_denied_says_what_to_do_from_the_grant() {
   case "$_o" in *"com.test.app "*"no grant (an app)"*) ;; *) t_fail "app: '$_o'"; return ;; esac
   case "$_o" in *"rsync "*"Homebrew: "*"give its job a launcher"*) t_pass ;; *) t_fail "cellar: '$_o'" ;; esac
 }
+# ada, 2026-12-09 18:45:05: the system tccd refused Full Disk Access to
+# org.python.python -- Homebrew's Python.app -- via git, from no parent macOS
+# names, and its row was switched off. Read as an app, it was told "switch it
+# on there", which gives every Python script on the machine full disk access.
+t_python_by_app_id_is_a_general_tool() {
+  t_grant 0 org.python.python 0
+  t_check 191 1.1 "$SERVICE" org.python.python /opt/homebrew/bin/git 0 18:45:05 "" - > "$T_DIR/tccd.log"
+  _o=$(cmd_denied 2>&1)
+  case "$_o" in *"switch it on"*) t_fail "tells to switch Python on: '$_o'"; return ;; esac
+  case "$_o" in *"org.python.python  SystemPolicyAllFiles  denied[0] reason[5]  tccd system[0]  1x  last 2026-10-25 18:45:05  via git  from -  a general tool: whatever runs it gets full disk access -> started with no parent macOS names: find who runs it (my-fda denied --catch)"*) ;; *) t_fail "denied: '$_o'"; return ;; esac
+  case "$(t_row 0 org.python.python 0 | t_note_of)" in "a general tool"*"macOS writes this row back"*) ;; *) t_fail "list, off: '$(t_row 0 org.python.python 0 | t_note_of)'"; return ;; esac
+  case "$(t_row 0 org.python.python 2 | t_note_of)" in "a general tool"*"$TO_REMOVE"*) t_pass ;; *) t_fail "list, on: '$(t_row 0 org.python.python 2 | t_note_of)'" ;; esac
+}
 t_denied_none_says_so_with_the_count() {
   t_check 191 1.1 "$SERVICE" /usr/sbin/sshd /usr/libexec/sshd-session 2 > "$T_DIR/tccd.log"
   _o=$(cmd_denied 2>&1)
@@ -4210,7 +4227,7 @@ run_list() {
                 t_add_finds_a_grant_under_its_real_path t_add_through_a_link_shows_the_real_file \
                 t_list_dates_are_local_time t_list_service_shows_other_services_grants t_list_service_reads_each_users_tcc_db t_list_service_tells_a_hidden_user_db_from_a_missing_one \
                 t_denied_names_the_program_how_often_and_via t_denied_joins_checks_by_tccd_and_msgid_not_by_order \
-                t_denied_says_what_to_do_from_the_grant t_denied_none_says_so_with_the_count \
+                t_denied_says_what_to_do_from_the_grant t_python_by_app_id_is_a_general_tool t_denied_none_says_so_with_the_count \
                 t_denied_passes_the_window_and_refuses_a_bad_one t_denied_tells_an_ssh_login_from_a_job_with_no_parent \
     t_denied_catch_shows_the_refused_process_and_its_parents t_denied_catch_takes_no_window_and_goes_with_denied_only \
     t_list_points_a_refused_tool_at_its_job_not_at_remove \
