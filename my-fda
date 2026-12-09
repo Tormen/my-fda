@@ -7,9 +7,11 @@
 # away, and builds LAUNCHERS: tiny programs that hold the grant for a root
 # job and never change, so the grant lasts.
 
+# SCRIPT_VERSION names the release these bytes are based on; only a release
+# commit sets it ('my-rollout release', which does not tag). SCRIPT_COMMIT is
+# the commit the build was stamped from, for a copy with no git beside it.
 SCRIPT_VERSION="0.6"
 SCRIPT_COMMIT="802e0ac"
-SCRIPT_RELEASE="v0.2-37-g8ad748b"
 
 US="${0##*/}"
 QUIET=0; VRB=0
@@ -81,44 +83,47 @@ real_path() { # <PATH>
 self_dir() { _sd=$(self_path); _sd=$(cd "${_sd%/*}" 2>/dev/null && pwd -P) && printf '%s\n' "$_sd"; }
 
 # git is asked only where my-fda OWNS the repository: a copy inside another
-# repo (the container that mirrors it) would report THAT repo's tags.
+# repo (the container that mirrors it) would report THAT repo's history.
 own_git() {
   _og=$(self_dir)
   [ -n "$_og" ] && [ "$(git -c safe.directory='*' -C "$_og" rev-parse --show-toplevel 2>/dev/null)" = "$_og" ]
 }
 
+# The version line: SCRIPT_VERSION, then how these bytes stand to that
+# release, with the raw values the reading rests on.
+#   my-fda 0.6 (bd840bf: the 0.6 release commit, build 9abde2be3cc5)
+#   my-fda 0.6+2 (bd840bf..6a5fd6a: 2 commit(s) past the 0.6 release, unreleased, build ...)
+#   my-fda 0.6 (commit 802e0ac, build ...)          a copy with no git of its own
+# The base is the RELEASE COMMIT -- the last commit that changed the
+# SCRIPT_VERSION line -- never the nearest tag: releases are not tagged, so a
+# tag names an older release than the number ('0.6+52 (v0.2-52-g6a5fd6a: 52
+# commit(s) past v0.2 ...)', two commits after the 0.6 release).
 version() {
-  _b=$(shasum -a 256 "$(self_path)" | awk '{ print substr($1, 1, 12) }')
-  _d=""; _c=""
+  _sp=$(self_path)
+  _b=$(shasum -a 256 "$_sp" | awk '{ print substr($1, 1, 12) }')
+  _r=""
   if own_git; then
-    _d=$(git -c safe.directory='*' -C "$(self_dir)" describe --tags --long 2>/dev/null)
-    _c=$(git -c safe.directory='*' -C "$(self_dir)" rev-parse --short HEAD 2>/dev/null)
+    _r=$(git -c safe.directory='*' -C "$(self_dir)" log -n 1 --format=%h -G '^SCRIPT_VERSION=' -- "${_sp##*/}" 2>/dev/null)
   fi
-  [ -z "$_d" ] && [ -z "$_c" ] && [ -n "$SCRIPT_COMMIT" ] && _d=$SCRIPT_RELEASE
-  case "$_d" in
-    *-*-g*)
-      _t=${_d%-*-g*}
-      _n=${_d%-g*}; _n=${_n##*-}
-      if [ "$_n" = "0" ]; then
-        printf '%s %s (%s: the %s tag, build %s)\n' "$US" "$SCRIPT_VERSION" "$_d" "$_t" "$_b"
-      else
-        printf '%s %s+%s (%s: %s commit(s) past %s, unreleased, build %s)\n' \
-          "$US" "$SCRIPT_VERSION" "$_n" "$_d" "$_n" "$_t" "$_b"
-      fi ;;
-    *)
-      if [ -n "$_c" ]; then
-        printf '%s %s (commit %s, no release tag yet, build %s)\n' "$US" "$SCRIPT_VERSION" "$_c" "$_b"
-      elif [ -n "$SCRIPT_COMMIT" ]; then
-        printf '%s %s (commit %s, build %s)\n' "$US" "$SCRIPT_VERSION" "$SCRIPT_COMMIT" "$_b"
-      else
-        printf '%s %s (build %s, unstamped)\n' "$US" "$SCRIPT_VERSION" "$_b"
-      fi ;;
-  esac
+  if [ -n "$_r" ]; then
+    _h=$(git -c safe.directory='*' -C "$(self_dir)" rev-parse --short HEAD 2>/dev/null)
+    _n=$(git -c safe.directory='*' -C "$(self_dir)" rev-list --count "$_r..HEAD" 2>/dev/null)
+    if [ "$_n" = "0" ]; then
+      printf '%s %s (%s: the %s release commit, build %s)\n' "$US" "$SCRIPT_VERSION" "$_r" "$SCRIPT_VERSION" "$_b"
+    else
+      printf '%s %s+%s (%s..%s: %s commit(s) past the %s release, unreleased, build %s)\n' \
+        "$US" "$SCRIPT_VERSION" "$_n" "$_r" "$_h" "$_n" "$SCRIPT_VERSION" "$_b"
+    fi
+  elif [ -n "$SCRIPT_COMMIT" ]; then
+    printf '%s %s (commit %s, build %s)\n' "$US" "$SCRIPT_VERSION" "$SCRIPT_COMMIT" "$_b"
+  else
+    printf '%s %s (build %s, unstamped)\n' "$US" "$SCRIPT_VERSION" "$_b"
+  fi
 }
 
-# Record HEAD and git's describe string in this file, then AMEND the commit
-# they belong to. After committing, BEFORE pushing; tag afterwards. The
-# stamped sha lags HEAD by one: amending changes it, and that is expected.
+# Record HEAD in this file, then AMEND the commit it belongs to. After
+# committing, BEFORE pushing. The stamped sha lags HEAD by one: amending
+# changes it, and that is expected.
 stamp_version() {
   _sv_dir=$(self_dir) || err 00001 "--stamp-version: cannot resolve my own directory"
   _sv_self="$_sv_dir/my-fda"
@@ -134,20 +139,18 @@ stamp_version() {
   _sv_staged=$(git -C "$_sv_dir" diff --cached --name-only 2>/dev/null)
   [ -z "$_sv_staged" ] || err 00006 "--stamp-version: something is staged -- the amend would fold it in: $_sv_staged"
   git -C "$_sv_dir" diff --quiet -- my-fda 2>/dev/null || err 00007 "--stamp-version: my-fda has uncommitted edits -- commit them first"
-  _sv_desc=$(git -c safe.directory='*' -C "$_sv_dir" describe --tags --long 2>/dev/null)
   _sv_tmp=$(mktemp "${TMPDIR:-/tmp}/my-fda.stamp.XXXXXX") || err 00008 "--stamp-version: mktemp failed"
   cp -p "$_sv_self" "$_sv_tmp" 2>/dev/null
-  sed -e "s|^SCRIPT_COMMIT=.*|SCRIPT_COMMIT=\"$_sv_sha\"|" \
-      -e "s|^SCRIPT_RELEASE=.*|SCRIPT_RELEASE=\"$_sv_desc\"|" "$_sv_self" > "$_sv_tmp" \
+  sed -e "s|^SCRIPT_COMMIT=.*|SCRIPT_COMMIT=\"$_sv_sha\"|" "$_sv_self" > "$_sv_tmp" \
     || { rm -f "$_sv_tmp"; err 00009 "--stamp-version: could not rewrite the stamp"; }
   grep -q "^SCRIPT_COMMIT=\"$_sv_sha\"\$" "$_sv_tmp" \
     || { rm -f "$_sv_tmp"; err 00010 "--stamp-version: the rewritten file carries no stamp -- refusing to install it"; }
   mv -f "$_sv_tmp" "$_sv_self" || { rm -f "$_sv_tmp"; err 00011 "--stamp-version: could not install the stamped file"; }
   git -C "$_sv_dir" add -- my-fda || err 00012 "--stamp-version: git add failed"
   git -C "$_sv_dir" commit -q --amend --no-edit || err 00013 "--stamp-version: git amend failed"
-  printf 'stamped SCRIPT_COMMIT=%s SCRIPT_RELEASE=%s -- HEAD is now %s\n' \
-    "$_sv_sha" "${_sv_desc:-<no tag yet>}" "$(git -C "$_sv_dir" rev-parse --short HEAD)"
-  printf '  > the stamped sha lags HEAD by one: amending changes it. Tag AFTER this.\n'
+  printf 'stamped SCRIPT_COMMIT=%s -- HEAD is now %s\n' \
+    "$_sv_sha" "$(git -C "$_sv_dir" rev-parse --short HEAD)"
+  printf '  > the stamped sha lags HEAD by one: amending changes it.\n'
 }
 
 usage() {
@@ -326,7 +329,7 @@ OPTIONS
                         run exactly the tests whose titles FILE lists, one per
                         line -- a title no test has fails the run
   --stamp-version       record the commit in this file (maintainer)
-  --version             version, git describe, build id
+  --version             version, commits past its release, build id
   -h, --help            this help
 
 CONFIG (first found wins)
@@ -2338,7 +2341,7 @@ _my-fda() {
     '--install[record what this machine lets my-fda do]' \\
     '--run-tests[run the built-in tests]' \\
     '--stamp-version[record the commit in this file]' \\
-    '--version[version, git describe, build id]' \\
+    '--version[version, commits past its release, build id]' \\
     '(-h --help)'{-h,--help}'[help]' \\
     '1:command:->cmd' \\
     '*::arg:->args'
@@ -4197,6 +4200,34 @@ t_err_codes_unique_in_order_without_gaps() {
   _want=$(awk -v n="$(printf '%s\n' "$_got" | wc -w)" 'BEGIN { for (i = 1; i <= n; i++) printf "%d ", i }')
   if [ "$_got" = "$_want" ]; then t_pass; else t_fail "codes '$_got'"; fi
 }
+# ada 2026-12-09: two commits after 'my-rollout release my-fda' (0.6, not
+# tagged), --version read 'my-fda 0.6+52 (v0.2-52-g6a5fd6a: 52 commit(s) past
+# v0.2, unreleased ...)' -- the number from the release, the count from the
+# last tag. Here: tag v0.2, release 0.6 untagged, one commit, then a copy
+# with no git.
+t_version_counts_from_the_release() {
+  _vr="$T_DIR/vr"; mkdir -p "$_vr" "$T_DIR/nogit"
+  _vgit() { git -C "$_vr" -c user.name=t -c user.email=t@example.invalid -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@" > /dev/null 2>&1; }
+  sed -e 's/^SCRIPT_VERSION=.*/SCRIPT_VERSION="0.2"/' -e 's/^SCRIPT_COMMIT=.*/SCRIPT_COMMIT=""/' "$(self_path)" > "$_vr/my-fda"
+  chmod 755 "$_vr/my-fda"
+  _vgit init -q; _vgit add my-fda; _vgit commit -q -m "my-fda: release 0.2"; _vgit tag v0.2
+  echo work > "$_vr/README"; _vgit add README; _vgit commit -q -m "work past 0.2"
+  _vb=$(git -C "$_vr" rev-parse --short HEAD)
+  sed -e 's/^SCRIPT_VERSION=.*/SCRIPT_VERSION="0.6"/' -e "s/^SCRIPT_COMMIT=.*/SCRIPT_COMMIT=\"$_vb\"/" "$_vr/my-fda" > "$T_DIR/rel"
+  cat "$T_DIR/rel" > "$_vr/my-fda"
+  _vgit commit -q -a -m "my-fda: release 0.6"
+  _vrel=$(git -C "$_vr" rev-parse --short HEAD)
+  _o=$("$_vr/my-fda" --version 2>&1)
+  case "$_o" in "my-fda 0.6 ($_vrel: the 0.6 release commit, build "*) ;; *) t_fail "at the untagged release: '$_o'"; return ;; esac
+  echo test >> "$_vr/README"; _vgit commit -q -a -m "one commit"
+  _vh=$(git -C "$_vr" rev-parse --short HEAD)
+  _o=$("$_vr/my-fda" --version 2>&1)
+  case "$_o" in *v0.2*) t_fail "the tag v0.2 is read as the base: '$_o'"; return ;; esac
+  case "$_o" in "my-fda 0.6+1 ($_vrel..$_vh: 1 commit(s) past the 0.6 release, unreleased, build "*) ;; *) t_fail "one commit past it: '$_o'"; return ;; esac
+  cp "$_vr/my-fda" "$T_DIR/nogit/my-fda"
+  _o=$("$T_DIR/nogit/my-fda" --version 2>&1)
+  case "$_o" in "my-fda 0.6 (commit $_vb, build "*) t_pass ;; *) t_fail "a copy with no git: '$_o'" ;; esac
+}
 
 t_every_test_is_in_the_run_list() {
   # a test the run list leaves out never runs, and a second definition silently replaces the first;
@@ -4283,7 +4314,8 @@ run_list() {
                 t_config_setting_a_key_empty_names_it \
                 t_default_config_has_every_key t_config_offer_names_only_searched_paths t_config_offer_check_is_quiet_with_sigpipe_ignored t_site_conf_gives_the_bases_the_search_and_the_offer t_site_conf_behind_a_closed_folder_or_a_dangling_link_is_an_error t_site_conf_refused_by_the_system_is_an_error_whatever_the_mode_bits t_config_reads_global_then_local t_install_records_whether_tcc_db_can_be_written t_install_without_full_disk_access_records_nothing t_install_creates_the_local_config_or_uses_the_one_read \
                 t_create_config_never_overwrites t_dashed_verb_and_rm_name_the_verb \
-                t_help_names_every_verb t_help_keeps_the_lines_callers_probe t_completion_installs_once_and_names_every_verb"
+                t_help_names_every_verb t_help_keeps_the_lines_callers_probe t_completion_installs_once_and_names_every_verb \
+                t_version_counts_from_the_release"
   for _rl_f in $_rl_tests; do printf '%s\t%s\n' "$_rl_f" "$_rl_f"; done
   for _rl_f in t_every_test_is_in_the_run_list t_err_codes_unique_in_order_without_gaps; do
     printf 'the suite: %s\t%s\n' "$_rl_f" "$_rl_f"
