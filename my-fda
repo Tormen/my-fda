@@ -483,8 +483,11 @@ config_search_paths() {
 # directory itself, a farm -- then /etc, then ~.
 config_offer_paths() {
   if [ -n "$CONFIG_OFFER_DIR" ] && [ -n "$CONFIG_SEARCH_DIR" ]; then printf '%s\n' "$CONFIG_OFFER_DIR/my-fda.conf"; fi
+  # A reader of a pipe reads it to its end (grep >/dev/null, never grep -q):
+  # one that quits at its match leaves its writer an I/O error wherever
+  # SIGPIPE is ignored, as under my-rollout's gate.
   for _o in /etc/my-fda.conf "$HOME/.my-fda.conf"; do
-    config_search_paths | grep -qx "$_o" && printf '%s\n' "$_o"
+    config_search_paths | grep -x "$_o" >/dev/null && printf '%s\n' "$_o"
   done
 }
 
@@ -1100,7 +1103,7 @@ screen_user_can() { # <r|x> <PATH>
   else
     SCREEN_USER=$(id -un "$_su" 2>/dev/null || echo "uid $_su")
     if [ "$_su" = "$_own" ]; then _bit=2
-    elif id -G "$_su" 2>/dev/null | tr ' ' '\n' | grep -qx "$_grp"; then _bit=5
+    elif id -G "$_su" 2>/dev/null | tr ' ' '\n' | grep -x "$_grp" >/dev/null; then _bit=5
     else _bit=8; fi
   fi
   case "$_want$(printf '%s' "$_mode" | cut -c$((_bit + _off)))" in rr|xx|xs|xt) return 0 ;; esac
@@ -3956,15 +3959,22 @@ t_config_offer_names_only_searched_paths() {
     while IFS= read -r _o; do
       case "$_o" in
         "$T_DIR/farm/"*) _bad="$_bad $_o(the farm)" ;;
-        "$T_DIR/global/my-fda.conf") config_search_paths | grep -qx "$T_DIR/farm/my-fda.conf" || _bad="$_bad $_o" ;;
-        *) config_search_paths | grep -qx "$_o" || _bad="$_bad $_o" ;;
+        "$T_DIR/global/my-fda.conf") config_search_paths | grep -x "$T_DIR/farm/my-fda.conf" >/dev/null || _bad="$_bad $_o" ;;
+        *) config_search_paths | grep -x "$_o" >/dev/null || _bad="$_bad $_o" ;;
       esac
     done <<_EOF
 $(config_offer_paths)
 _EOF
-    [ "$_with" != site ] || config_offer_paths | grep -qx "$T_DIR/global/my-fda.conf" || _bad="$_bad (site offer missing)"
+    [ "$_with" != site ] || config_offer_paths | grep -x "$T_DIR/global/my-fda.conf" >/dev/null || _bad="$_bad (site offer missing)"
   done
   if [ -z "$_bad" ]; then t_pass; else t_fail "offered but not searched:$_bad"; fi
+}
+# The gate runs the suite with SIGPIPE ignored: the offer check above, run so,
+# writes nothing to stderr -- a reader that quit at its match left
+# config_offer_paths' printf 'printf: I/O error' there.
+t_config_offer_check_is_quiet_with_sigpipe_ignored() {
+  _o=$( (trap '' PIPE; t_config_offer_names_only_searched_paths) 2>&1 >/dev/null)
+  if [ -z "$_o" ]; then t_pass; else t_fail "stderr: '$_o'"; fi
 }
 # The site file: its values when it is there, the neutral ones when it is
 # not -- an exported variable never in their place -- an error when it is
@@ -4254,7 +4264,7 @@ run_list() {
                 t_hand_removal_without_a_terminal_says_it_did_not_wait \
                 t_list_refuses_without_root t_old_config_takes_new_keys_from_the_defaults \
                 t_config_setting_a_key_empty_names_it \
-                t_default_config_has_every_key t_config_offer_names_only_searched_paths t_site_conf_gives_the_bases_the_search_and_the_offer t_site_conf_behind_a_closed_folder_or_a_dangling_link_is_an_error t_site_conf_refused_by_the_system_is_an_error_whatever_the_mode_bits t_config_reads_global_then_local t_install_records_whether_tcc_db_can_be_written t_install_without_full_disk_access_records_nothing t_install_creates_the_local_config_or_uses_the_one_read \
+                t_default_config_has_every_key t_config_offer_names_only_searched_paths t_config_offer_check_is_quiet_with_sigpipe_ignored t_site_conf_gives_the_bases_the_search_and_the_offer t_site_conf_behind_a_closed_folder_or_a_dangling_link_is_an_error t_site_conf_refused_by_the_system_is_an_error_whatever_the_mode_bits t_config_reads_global_then_local t_install_records_whether_tcc_db_can_be_written t_install_without_full_disk_access_records_nothing t_install_creates_the_local_config_or_uses_the_one_read \
                 t_create_config_never_overwrites t_dashed_verb_and_rm_name_the_verb \
                 t_help_names_every_verb t_help_keeps_the_lines_callers_probe t_completion_installs_once_and_names_every_verb"
   for _rl_f in $_rl_tests; do printf '%s\t%s\n' "$_rl_f" "$_rl_f"; done
