@@ -1570,6 +1570,7 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
       b = block("responsible"); rp[k] = field("responsible_path", b); idn[k] = field("identifier", b)
     }
     $6 == "AUTHREQ_RESULT:"      {
+      if (!rn) first = $1 " " substr($2, 1, 8)
       rn++
       k = key(); n++
       m = $0; sub(/.*msgID=/, "", m); sub(/[, ].*/, "", m)
@@ -1609,7 +1610,7 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
     END {                              # what was still held: no next answer came
       if (counts != "") {
         co = ""
-        if (rn) co = co (co == "" ? "" : "; ") "tccd answers read: " rn
+        if (rn) co = co (co == "" ? "" : "; ") "tccd answers read: " rn ", the first " first
         if (rf) co = co (co == "" ? "" : "; ") "tccd failures read: " rf
         if (rk) co = co (co == "" ? "" : "; ") "kernel refusals read: " rk
         if (co != "") { printf " [%s]", co > counts; close(counts) }
@@ -1843,7 +1844,13 @@ cmd_denied() { # [PROGRAM] [LAST]
   [ "$_un" = "0" ] || _pr="$_pr; $_un answer(s) whose request is not in the log"
   [ -z "$_pr" ] || _pr="$_pr (-V)"
   if [ ! -s "$WORK/refused" ] && { [ "$((_pb + _ot + _ig + _un))" = "0" ] || [ "$VRB" != "1" ]; }; then
-    msg "nothing refused $_in ($_scope)$_pr$_r"
+    # tccd answers checks all the time on a running Mac, so a window with
+    # none is one the log no longer holds (its Default lines age out first,
+    # while some Error lines stay): "nothing refused" would be a guess
+    case "$_r" in
+      *"tccd answers read: "*) msg "nothing refused $_in ($_scope)$_pr$_r" ;;
+      *) msg "no tccd answer $_in ($_scope)$_pr$_r -- the log no longer holds tccd's lines from then (tccd answers all the time): what was refused cannot be told" ;;
+    esac
     return 0
   fi
   # The grants say what to do; without Full Disk Access (a LaunchDaemon)
@@ -2982,7 +2989,17 @@ t_denied_none_says_so_with_the_count() {
   t_check 191 1.1 "$SERVICE" /usr/sbin/sshd /usr/libexec/sshd-session 2 > "$T_DIR/tccd.log"
   _o=$(cmd_denied 2>&1)
   if [ "$_o" = " >>> tccd's checks in the system log of the last 1d (services kTCCServiceSystemPolicy*) -- a long window takes a while
-nothing refused in the last 1d (services kTCCServiceSystemPolicy*) [tccd answers read: 1]" ]; then t_pass; else t_fail "got '$_o'"; fi
+nothing refused in the last 1d (services kTCCServiceSystemPolicy*) [tccd answers read: 1, the first 2026-10-25 10:01:30]" ]; then t_pass; else t_fail "got '$_o'"; fi
+}
+# ada, 2026-12-09 22:58: the log gave only its header for 18:40-18:50 --
+# ada had rebooted at 22:06 and its Default lines from before were gone --
+# and denied said "nothing refused", while ada's run of 18:45 had read
+# org.python.python refused in that very window.
+t_denied_without_a_tccd_answer_does_not_claim_nothing_refused() {
+  printf '%s\n' "Timestamp               Ty Process[PID:TID]" > "$T_DIR/tccd.log"
+  _o=$( (SINCE_ARG='2026-12-09 18:40:00'; UNTIL_ARG='2026-12-09 18:50:00'; SERVICE_SEL=all; VRB=1; cmd_denied) 2>&1)
+  case "$_o" in *"nothing refused"*) t_fail "claims nothing refused: '$_o'"; return ;; esac
+  case "$_o" in *"no tccd answer from 2026-12-09 18:40:00 to 2026-12-09 18:50:00 (every service) -- the log no longer holds tccd's lines from then (tccd answers all the time): what was refused cannot be told") t_pass ;; *) t_fail "got '$_o'" ;; esac
 }
 # One program refused from an ssh login and from a job with no parent macOS
 # names: two causes, two fixes -- folded into one row, the ssh one would hide
@@ -3073,7 +3090,7 @@ t_real_probe() { # the lines, in their order
 t_denied_a_probe_a_narrower_grant_allowed_is_no_refusal() {
   t_real_probe > "$T_DIR/tccd.log"
   _o=$(cmd_denied 2>&1)
-  case "$_o" in *"nothing refused in the last 1d"*"; 1 probe(s) a narrower grant then allowed (-V) [tccd answers read: 2]"*) ;; *) t_fail "default: '$_o'"; return ;; esac
+  case "$_o" in *"nothing refused in the last 1d"*"; 1 probe(s) a narrower grant then allowed (-V) [tccd answers read: 2, the first 2026-11-10 22:49:01]"*) ;; *) t_fail "default: '$_o'"; return ;; esac
   case "$_o" in *python3.15*SystemPolicy*) t_fail "the probe is listed as refused: '$_o'"; return ;; esac
   _o=$(VRB=1 cmd_denied 2>&1)
   case "$_o" in *"python3.15  SystemPolicyAllFiles  denied[0] reason[5]  tccd system[0]  1x  first 2026-11-10 22:49:01"*"probe: then SystemPolicyRemovableVolumes allowed[2] reason[2] by tccd tester[1001]"*) t_pass ;; *) t_fail "-V: '$_o'" ;; esac
@@ -3346,7 +3363,7 @@ t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second() {
   _o=$(cmd_denied 2>&1)
   # alone: no privacy check came with it -- counted, listed only with -V
   case "$_o" in *"touch "*) t_fail "alone, listed: '$_o'"; return ;; esac
-  case "$_o" in *"nothing refused"*"; 1 kernel refusal(s) with no privacy check (-V)"*) ;; *) t_fail "alone: '$_o'"; return ;; esac
+  case "$_o" in *"no tccd answer in the last 1d"*"; 1 kernel refusal(s) with no privacy check (-V)"*) ;; *) t_fail "alone: '$_o'"; return ;; esac
   _o=$(VRB=1 cmd_denied 2>&1)
   case "$_o" in *"touch "*" ?  "*"other[kernel]"*"file-write-create /private/etc/x -> no tccd or sandboxd failure came with it"*) ;; *) t_fail "alone, -V: '$_o'"; return ;; esac
   printf '%s\n' "2026-11-11 00:09:00.096 E  tccd[192:2d10ca2] $_fe" "2026-11-11 00:09:02.096 E  kernel[0:2d10ca0] $_k" > "$T_DIR/tccd.log"
@@ -3391,7 +3408,7 @@ t_denied_service_part_leaves_out_an_unknown_service() {
   case "$_o" in *"touch "*"SystemPolicySysAdminFiles"*) ;; *) t_fail "sysadmin: '$_o'"; return ;; esac
   _o=$( (SERVICE_SEL=AllFiles; cmd_denied) 2>&1)
   case "$_o" in *"touch"*|*"postconf"*|*"cp "*) t_fail "AllFiles took them: '$_o'"; return ;; esac
-  case "$_o" in *"nothing refused"*) t_pass ;; *) t_fail "AllFiles: '$_o'" ;; esac
+  case "$_o" in *"no tccd answer in the last 1d (services matching 'AllFiles') [tccd failures read: 5; kernel refusals read: 6]"*) t_pass ;; *) t_fail "AllFiles: '$_o'" ;; esac
 }
 # --since: the window from a local time of any age, asked of the log with
 # --start -- with -Q the rows alone; a malformed time, one that does not
@@ -3504,7 +3521,7 @@ t_denied_streams_without_spooling_log() {
   _o=$(cmd_denied 2>&1); _rc=$?
   [ "$_rc" = "0" ] || { t_fail "rc $_rc: '$_o'"; return; }
   [ ! -e "$WORK/log" ] || { t_fail "spooled raw log to $WORK/log"; return; }
-  case "$_o" in *"1 refused check(s) from 1 program(s)"*"[tccd answers read: 2]"*) ;; *) t_fail "output: '$_o'"; return ;; esac
+  case "$_o" in *"1 refused check(s) from 1 program(s)"*"[tccd answers read: 2, the first 2026-10-25 10:01:30]"*) ;; *) t_fail "output: '$_o'"; return ;; esac
   printf '%s\n' '#!/bin/sh' 'echo "log failed deliberately" >&2' 'exit 64' > "$T_DIR/bad-log"
   chmod 755 "$T_DIR/bad-log"
   _o=$( (c_log="$T_DIR/bad-log"; cmd_denied) 2>&1); _rc=$?
@@ -4237,7 +4254,7 @@ run_list() {
                 t_add_finds_a_grant_under_its_real_path t_add_through_a_link_shows_the_real_file \
                 t_list_dates_are_local_time t_list_service_shows_other_services_grants t_list_service_reads_each_users_tcc_db t_list_service_tells_a_hidden_user_db_from_a_missing_one \
                 t_denied_names_the_program_how_often_and_via t_denied_joins_checks_by_tccd_and_msgid_not_by_order \
-                t_denied_says_what_to_do_from_the_grant t_python_by_app_id_is_a_general_tool t_denied_none_says_so_with_the_count \
+                t_denied_says_what_to_do_from_the_grant t_python_by_app_id_is_a_general_tool t_denied_none_says_so_with_the_count t_denied_without_a_tccd_answer_does_not_claim_nothing_refused \
                 t_denied_passes_the_window_and_refuses_a_bad_one t_denied_tells_an_ssh_login_from_a_job_with_no_parent \
     t_denied_catch_shows_the_refused_process_and_its_parents t_denied_catch_takes_no_window_and_goes_with_denied_only \
     t_list_points_a_refused_tool_at_its_job_not_at_remove \
