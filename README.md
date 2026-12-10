@@ -96,6 +96,8 @@ grant.
     my-fda destroy <NAME> [go]        delete a launcher and its grant
     my-fda status [<NAME>]            each launcher, its target, current or STALE, its grant, the daemon using it
     my-fda test <NAME>                start that daemon through launchd
+    my-fda launcher <NAME>            for a caller: '<path> TAB <user>' (root: built without --user), rc 0;
+                                      nothing and rc 1 when there is no such launcher
 
 A destructive command shows first and acts only with `go`. GONE grants --
 the one class safe to take away without looking -- go with `cleanup go`;
@@ -256,8 +258,16 @@ selection goes through the pipe `list` is made for:
   given for it -- 163 refusals in 10 s. A launcher with Full Disk Access is
   the route (not proven to silence them).
 
-All commands need root, from a Terminal that has Full Disk Access itself:
-the permission database is protected. `my-fda --help` is the reference.
+- **launcher** is how a caller asks about a launcher without knowing its
+  file name or the markers compiled into it -- a tool that rebuilds its
+  launcher when the user it should run as changes, say. It reads the
+  launcher's file only -- no root, as the launchers are 755 -- and prints
+  one line and nothing else: `/Library/PrivilegedHelperTools/my-fda-job<TAB>root`.
+  A launcher it cannot read is an ERROR, never a guessed `root`.
+
+All other commands need root, from a Terminal that has Full Disk Access
+itself: the permission database is protected. `my-fda --help` is the
+reference.
 
 ## Config
 
@@ -300,8 +310,8 @@ different ones.
 
 ## Shell completion
 
-Each run writes the zsh completion to `~/.zsh/completions/_my-fda` when it
-is missing or older (mode 644, and the zcompdump goes, so a new shell loads
+Each run but `launcher` (a caller's: its one line only) writes the zsh
+completion to `~/.zsh/completions/_my-fda` when it is missing or older (mode 644, and the zcompdump goes, so a new shell loads
 it), and gives `~/.zshrc` the `fpath` line once -- before oh-my-zsh when it
 is there. It says so in one line when it writes; a run with nothing to write
 says nothing. The launcher names it offers are those in `HELPER_DIR`.

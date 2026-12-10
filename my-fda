@@ -305,10 +305,15 @@ LAUNCHERS -- /Library/PrivilegedHelperTools/my-fda-<NAME>, root:wheel 755,
                 builds now), its grant, the LaunchDaemon that runs it
   test <NAME>   starts that LaunchDaemon through launchd -- the only run that
                 proves the grant (a run from a Terminal uses the Terminal's)
+  launcher <NAME>
+                for a caller: one line, the launcher's path, a TAB, and the
+                user it runs its target as (root: built without --user);
+                nothing and rc 1 when there is no such launcher
 
-Every command needs root, run from a Terminal that has Full Disk Access
-itself: the permission database is protected. denied needs no Full Disk
-Access: it reads the log, and the grants only where it can.
+Every command but launcher needs root, run from a Terminal that has Full
+Disk Access itself: the permission database is protected. denied needs no
+Full Disk Access: it reads the log, and the grants only where it can.
+launcher reads the launcher's file only: no root where it can be read.
 
 OPTIONS
   -V, --verbose         also: each command before it runs, the date (local time) of each
@@ -2147,18 +2152,36 @@ cmd_create() { # [NAME] <TARGET>
   msg "--> next: $US add $_l -- then point the LaunchDaemon's Program at it${USER_ARG:+ (and no UserName in it)}, and $US test $1"
 }
 
+# The file of launcher <NAME>; nothing and rc 1 when there is none. A
+# launcher from before 2026-10-22, named with a dot, still runs its job.
+launcher_find() { # <NAME>
+  for _lf in "$(launcher_path "$1")" "$HELPER_DIR/my-fda.$1"; do
+    [ -e "$_lf" ] && { printf '%s\n' "$_lf"; return 0; }
+  done
+  return 1
+}
+
 # A launcher by name, or an error that names what exists.
 launcher_of() { # <NAME>
   check_name "$1"
-  _lo=$(launcher_path "$1")
-  # a launcher from before 2026-10-22, named with a dot, still runs its job
-  [ -e "$_lo" ] || [ ! -e "$HELPER_DIR/my-fda.$1" ] || _lo="$HELPER_DIR/my-fda.$1"
-  [ -e "$_lo" ] || err 00112 "no launcher '$1' ($_lo) -- $US status lists them"
-  printf '%s\n' "$_lo"
+  launcher_find "$1" || err 00112 "no launcher '$1' ($(launcher_path "$1")) -- $US status lists them"
+}
+
+# For a caller (my-ai decides by it whether a launcher must be rebuilt): one
+# line, the launcher's path TAB the user it runs its target as -- root when
+# built without --user; nothing and rc 1 when there is none. It reads the
+# file only, so it needs no root where the file is readable (755).
+cmd_launcher() { # <NAME>
+  [ $# -eq 1 ] || err 00113 "usage: $US launcher <NAME>"
+  check_name "$1"
+  _l=$(launcher_find "$1") || return 1
+  [ -r "$_l" ] || err 00114 "'$_l' cannot be read by $(id -un) -- whom it runs as cannot be told: run it as root"
+  _as=$(user_of "$_l")
+  printf '%s\t%s\n' "$_l" "${_as:-root}"
 }
 
 cmd_status() { # [NAME]
-  [ $# -le 1 ] || err 00113 "usage: $US status [<NAME>]"
+  [ $# -le 1 ] || err 00115 "usage: $US status [<NAME>]"
   if [ $# -eq 1 ]; then
     launcher_of "$1" > "$WORK/launchers" || exit 1
   else
@@ -2210,21 +2233,21 @@ cmd_status() { # [NAME]
 }
 
 cmd_test() { # <NAME>
-  [ $# -eq 1 ] || err 00114 "usage: $US test <NAME>"
+  [ $# -eq 1 ] || err 00116 "usage: $US test <NAME>"
   _l=$(launcher_of "$1") || exit 1
   daemons_to "$WORK/daemons"
   awk -F '\t' -v l="$_l" '$1 == l' "$WORK/daemons" > "$WORK/users"
   _k=$(wc -l < "$WORK/users" | tr -d ' ')
-  [ "$_k" != "0" ] || err 00115 "no LaunchDaemon in $LAUNCHD_DIR runs $_l -- set its Program to that path first"
-  [ "$_k" = "1" ] || err 00116 "$_k LaunchDaemons run $_l: $(cut -f 2 "$WORK/users" | tr '\n' ' ')-- start the one you mean: launchctl kickstart system/<label>"
+  [ "$_k" != "0" ] || err 00117 "no LaunchDaemon in $LAUNCHD_DIR runs $_l -- set its Program to that path first"
+  [ "$_k" = "1" ] || err 00118 "$_k LaunchDaemons run $_l: $(cut -f 2 "$WORK/users" | tr '\n' ' ')-- start the one you mean: launchctl kickstart system/<label>"
   _lb=$(cut -f 2 "$WORK/users"); _pl=$(cut -f 3 "$WORK/users")
   _as=$(user_of "$_l")
   if [ -n "$_as" ] && _un=$("$c_plutil" -extract UserName raw -o - "$_pl" 2>/dev/null); then
-    err 00117 "$_pl runs it as $_un, but $_l drops to $_as itself and must start as root -- take UserName out of the plist"
+    err 00119 "$_pl runs it as $_un, but $_l drops to $_as itself and must start as root -- take UserName out of the plist"
   fi
   PHASE="starting system/$_lb -- if it started, it runs on under launchd"
   if ! run_echoed "$c_launchctl" kickstart "system/$_lb" > "$WORK/kick" 2>&1; then
-    err 00118 "launchctl kickstart system/$_lb failed: $(cat "$WORK/kick") -- is it loaded? launchctl bootstrap system $_pl"
+    err 00120 "launchctl kickstart system/$_lb failed: $(cat "$WORK/kick") -- is it loaded? launchctl bootstrap system $_pl"
   fi
   _log=$("$c_plutil" -extract StandardErrorPath raw -o - "$_pl" 2>/dev/null) \
     || _log=$("$c_plutil" -extract StandardOutPath raw -o - "$_pl" 2>/dev/null) \
@@ -2236,7 +2259,7 @@ cmd_test() { # <NAME>
 
 cmd_destroy() { # <NAME> [go]
   go_last destroy "$@"; eval "set -- $_args"
-  [ $# -eq 1 ] || err 00119 "usage: $US destroy <NAME> [go]"
+  [ $# -eq 1 ] || err 00121 "usage: $US destroy <NAME> [go]"
   _l=$(launcher_of "$1") || exit 1
   PHASE="reading the grants -- nothing was changed"
   grants_to "$WORK/all"
@@ -2253,7 +2276,7 @@ cmd_destroy() { # <NAME> [go]
   fi
   [ -s "$WORK/sel" ] && take_away "$WORK/sel"
   PHASE="deleting the launcher -- its grant is already gone"
-  run_echoed rm -f "$_l" || err 00120 "cannot delete '$_l'"
+  run_echoed rm -f "$_l" || err 00122 "cannot delete '$_l'"
   if [ -s "$WORK/sel" ]; then
     msg "destroyed $_l, its grant $TOOK -- TCC.db backup: $BACKUP_FILE"
   else
@@ -2332,6 +2355,7 @@ _my-fda() {
     'destroy:delete a launcher and its grant (go acts)'
     'status:each launcher, its target, its grant, its daemon'
     'test:start the daemon of a launcher'
+    'launcher:a launcher'"'"'s path and the user it runs as, for a caller'
   )
   _arguments -C \\
     '(-V --verbose)'{-V,--verbose}'[also each command, dates and paths]' \\
@@ -2362,7 +2386,7 @@ _my-fda() {
         create)  _arguments '--user[the user the target runs as]:user:_users' \\
                    '--group[that user'"'"'s primary group instead]:group:_groups' '*:target:_files' ;;
         destroy) if (( CURRENT == 2 )); then _describe 'launcher' names; elif (( CURRENT == 3 )); then _values 'act' go; fi ;;
-        status|test) _describe 'launcher' names ;;
+        status|test|launcher) _describe 'launcher' names ;;
       esac ;;
   esac
 }
@@ -3788,6 +3812,36 @@ t_status_and_test_know_a_user_launcher() {
      && case "$_o" in *"take UserName out of the plist"*) true ;; *) false ;; esac
   then t_pass; else t_fail "rc $_rc, '$_o'"; fi
 }
+# launcher, for a caller (py/my-ai): ada's my-ai-master was built with no
+# --user and runs its target as root; one built with --user me says me.
+t_launcher_names_the_user_it_runs_as() {
+  t_fake_launcher my-ai-master "$T_DIR/bin/tool"; t_fake_user_launcher job "$T_DIR/bin/tool" me
+  _tab=$(printf '\t')
+  _m=$( (cmd_launcher my-ai-master) 2>&1); _j=$( (cmd_launcher job) 2>&1)
+  _n=$( (cmd_launcher none) 2>&1); _rc=$?
+  [ "$_m" = "$HELPER_DIR/my-fda-my-ai-master${_tab}root" ] || { t_fail "no --user: '$_m'"; return; }
+  [ "$_j" = "$HELPER_DIR/my-fda-job${_tab}me" ] || { t_fail "--user me: '$_j'"; return; }
+  if [ "$_rc" = 1 ] && [ -z "$_n" ]; then t_pass; else t_fail "none: rc $_rc '$_n'"; fi
+}
+# As the caller runs it -- the installed command, not root -- launcher answers
+# its one line and nothing else (no completion line), with rc 0.
+t_launcher_needs_no_root() {
+  [ "$(id -u)" = "0" ] && { echo "  SKIP  $T_NAME -- run as root"; t_pass; return; }
+  t_fake_launcher my-ai-master "$T_DIR/bin/tool"
+  printf 'HELPER_DIR=%s\n' "$HELPER_DIR" > "$T_DIR/caller.conf"; mkdir -p "$T_DIR/home"
+  _o=$(HOME="$T_DIR/home" MY_FDA_CONFIG="$T_DIR/caller.conf" "$(self_path)" launcher my-ai-master 2> "$T_DIR/err"); _rc=$?
+  if [ "$_rc" = 0 ] && [ "$_o" = "$HELPER_DIR/my-fda-my-ai-master$(printf '\t')root" ]; then t_pass
+  else t_fail "rc $_rc '$_o' stderr '$(cat "$T_DIR/err")'"; fi
+}
+# A launcher this user cannot read holds a user marker nobody can see: that is
+# no answer, never 'root'.
+t_launcher_unreadable_is_no_answer() {
+  [ "$(id -u)" = "0" ] && { echo "  SKIP  $T_NAME -- root reads every file"; t_pass; return; }
+  t_fake_user_launcher job "$T_DIR/bin/tool" me; chmod 000 "$HELPER_DIR/my-fda-job"
+  _o=$( (cmd_launcher job) 2>&1); _rc=$?
+  chmod 644 "$HELPER_DIR/my-fda-job"
+  case "$_rc|$_o" in 1"|ERROR "*"cannot be read by"*"run it as root"*) t_pass ;; *) t_fail "rc $_rc '$_o'" ;; esac
+}
 t_daemon_plist() { # <label> <program>
   "$c_plutil" -create xml1 "$LAUNCHD_DIR/$1.plist"
   "$c_plutil" -insert Label -string "$1" "$LAUNCHD_DIR/$1.plist"
@@ -4162,7 +4216,7 @@ t_help_keeps_the_lines_callers_probe() {
 }
 t_help_names_every_verb() {
   _h=$(usage); _bad=""
-  for _v in list denied add remove cleanup reset create destroy status test; do
+  for _v in list denied add remove cleanup reset create destroy status test launcher; do
     case "$_h" in *"
   $_v "*) ;; *) _bad="$_bad $_v" ;; esac
   done
@@ -4303,6 +4357,7 @@ run_list() {
                 t_create_group_refuses_what_it_must t_group_launcher_carries_its_group_and_never_runs_as_anyone_else \
                 t_status_shows_a_launchers_group \
                 t_status_and_test_know_a_user_launcher \
+                t_launcher_names_the_user_it_runs_as t_launcher_needs_no_root t_launcher_unreadable_is_no_answer \
                 t_status_shows_target_grant_and_daemon t_status_flags_a_launcher_from_another_source_stale \
                 t_created_launcher_is_current t_test_kickstarts_the_one_daemon \
                 t_old_dotted_launcher_still_runs_its_job_and_is_flagged t_new_launcher_has_no_dot_in_its_name \
@@ -4328,7 +4383,7 @@ run_tests() { # [FILTER] | --titles FILE -- TAP-style: "1..N" first, then "ok K 
   # gate never passes on a test it did not run.
   if [ "${1:-}" = "--titles" ]; then
     _rt_e=$( { : < "${2:-}"; } 2>&1 ) \
-      || err 00121 "--run-tests --titles needs a file of test titles, one per line: '${2:-}' cannot be read -- the system says: ${_rt_e##*: }"
+      || err 00123 "--run-tests --titles needs a file of test titles, one per line: '${2:-}' cannot be read -- the system says: ${_rt_e##*: }"
   fi
   # Each test builds its own world, so the selected tests are dealt
   # round-robin into BLOCKS, one process per core, run in parallel (the
@@ -4402,19 +4457,19 @@ while [ "$_n" -gt 0 ]; do
     --stamp-version)  stamp_version; exit $? ;;
     -V|--verbose)     VRB=1 ;;
     -Q|--quiet)       QUIET=1 ;;
-    --config)         [ "$_n" -ge 1 ] || err 00122 "--config needs a file"; CONFIG_ARG="$1"; shift; _n=$((_n - 1)) ;;
+    --config)         [ "$_n" -ge 1 ] || err 00124 "--config needs a file"; CONFIG_ARG="$1"; shift; _n=$((_n - 1)) ;;
     --config=*)       CONFIG_ARG="${_a#--config=}" ;;
-    --user)           [ "$_n" -ge 1 ] || err 00123 "--user needs a user name"; USER_ARG="$1"; shift; _n=$((_n - 1)) ;;
+    --user)           [ "$_n" -ge 1 ] || err 00125 "--user needs a user name"; USER_ARG="$1"; shift; _n=$((_n - 1)) ;;
     --user=*)         USER_ARG="${_a#--user=}" ;;
-    --group)          [ "$_n" -ge 1 ] || err 00124 "--group needs a group name"; GROUP_ARG="$1"; shift; _n=$((_n - 1)) ;;
+    --group)          [ "$_n" -ge 1 ] || err 00126 "--group needs a group name"; GROUP_ARG="$1"; shift; _n=$((_n - 1)) ;;
     --group=*)        GROUP_ARG="${_a#--group=}" ;;
     --recommended)    RECOMMENDED=1 ;;
     --catch)          CATCH=1 ;;
-    --service)        [ "$_n" -ge 1 ] || err 00125 "--service needs a service: a part of its name (RemovableVolumes), or all"; SERVICE_SEL="$1"; shift; _n=$((_n - 1)) ;;
+    --service)        [ "$_n" -ge 1 ] || err 00127 "--service needs a service: a part of its name (RemovableVolumes), or all"; SERVICE_SEL="$1"; shift; _n=$((_n - 1)) ;;
     --service=*)      SERVICE_SEL="${_a#--service=}" ;;
-    --since)          [ "$_n" -ge 1 ] || err 00126 "--since needs a local time, YYYY-MM-DD HH:MM:SS"; SINCE_ARG="$1"; shift; _n=$((_n - 1)) ;;
+    --since)          [ "$_n" -ge 1 ] || err 00128 "--since needs a local time, YYYY-MM-DD HH:MM:SS"; SINCE_ARG="$1"; shift; _n=$((_n - 1)) ;;
     --since=*)        SINCE_ARG="${_a#--since=}" ;;
-    --until)          [ "$_n" -ge 1 ] || err 00127 "--until needs a local time, YYYY-MM-DD HH:MM:SS"; UNTIL_ARG="$1"; shift; _n=$((_n - 1)) ;;
+    --until)          [ "$_n" -ge 1 ] || err 00129 "--until needs a local time, YYYY-MM-DD HH:MM:SS"; UNTIL_ARG="$1"; shift; _n=$((_n - 1)) ;;
     --until=*)        UNTIL_ARG="${_a#--until=}" ;;
     --create-config)  if [ "$_n" -ge 1 ] && [ "${1#-}" = "$1" ]; then create_config "$1"; else create_config; fi; exit 0 ;;
     --create-config=*) create_config "${_a#--create-config=}"; exit 0 ;;
@@ -4424,9 +4479,9 @@ while [ "$_n" -gt 0 ]; do
                         *)        run_tests "${1:-}"; exit $? ;;
                       esac ;;
     --install)        INSTALL=1 ;;
-    --list|--denied|--add|--remove|--cleanup|--reset|--create|--destroy|--status|--test)
-                      err 00128 "no such option; you mean \`$US ${_a#--}\`" ;;
-    -*)               err 00129 "unknown option '$_a' (--help)" ;;
+    --list|--denied|--add|--remove|--cleanup|--reset|--create|--destroy|--status|--test|--launcher)
+                      err 00130 "no such option; you mean \`$US ${_a#--}\`" ;;
+    -*)               err 00131 "unknown option '$_a' (--help)" ;;
     *)                set -- "$@" "$_a" ;;
   esac
 done
@@ -4434,26 +4489,29 @@ done
 
 CMD="${1:-}"; [ $# -gt 0 ] && shift
 case "$CMD" in
-  list|denied|add|remove|cleanup|reset|create|destroy|status|test) ;;
-  rm)  err 00130 "no such command; you mean \`$US remove\`" ;;
-  install) err 00131 "no such command; you mean \`$US --install\`" ;;
+  list|denied|add|remove|cleanup|reset|create|destroy|status|test|launcher) ;;
+  rm)  err 00132 "no such command; you mean \`$US remove\`" ;;
+  install) err 00133 "no such command; you mean \`$US --install\`" ;;
   "")  [ "$INSTALL" = "1" ] || { usage 1>&2; exit 1; } ;;
-  *)   err 00132 "unknown command '$CMD' (--help)" ;;
+  *)   err 00134 "unknown command '$CMD' (--help)" ;;
 esac
-[ "$INSTALL" = "0" ] || [ -z "$CMD" ] || err 00133 "--install goes alone -- it records what this machine lets my-fda do"
-[ -z "$USER_ARG" ] || [ "$CMD" = create ] || err 00134 "--user goes with create -- the user a new launcher runs its target as"
-[ -z "$GROUP_ARG" ] || [ "$CMD" = create ] || err 00135 "--group goes with create -- with --user, the primary group a new launcher takes"
-[ "$CATCH" = "0" ] || [ "$CMD" = denied ] || err 00136 "--catch goes with denied -- it waits for the next refused check"
-[ -z "$SERVICE_SEL" ] || [ "$CMD" = denied ] || [ "$CMD" = list ] || err 00137 "--service goes with denied or list -- the TCC services whose refusals it reports, or whose grants it lists"
-[ -z "$SINCE_ARG" ] || [ "$CMD" = denied ] || err 00138 "--since goes with denied -- the local time its window starts at"
-[ -z "$UNTIL_ARG" ] || [ "$CMD" = denied ] || err 00139 "--until goes with denied -- with --since, the local time its window ends at"
-[ "$RECOMMENDED" = "0" ] || [ "$CMD" = remove ] || err 00140 "--recommended goes with remove -- the grants '$US list' marks '$TO_REMOVE'"
+[ "$INSTALL" = "0" ] || [ -z "$CMD" ] || err 00135 "--install goes alone -- it records what this machine lets my-fda do"
+[ -z "$USER_ARG" ] || [ "$CMD" = create ] || err 00136 "--user goes with create -- the user a new launcher runs its target as"
+[ -z "$GROUP_ARG" ] || [ "$CMD" = create ] || err 00137 "--group goes with create -- with --user, the primary group a new launcher takes"
+[ "$CATCH" = "0" ] || [ "$CMD" = denied ] || err 00138 "--catch goes with denied -- it waits for the next refused check"
+[ -z "$SERVICE_SEL" ] || [ "$CMD" = denied ] || [ "$CMD" = list ] || err 00139 "--service goes with denied or list -- the TCC services whose refusals it reports, or whose grants it lists"
+[ -z "$SINCE_ARG" ] || [ "$CMD" = denied ] || err 00140 "--since goes with denied -- the local time its window starts at"
+[ -z "$UNTIL_ARG" ] || [ "$CMD" = denied ] || err 00141 "--until goes with denied -- with --since, the local time its window ends at"
+[ "$RECOMMENDED" = "0" ] || [ "$CMD" = remove ] || err 00142 "--recommended goes with remove -- the grants '$US list' marks '$TO_REMOVE'"
 
+# launcher answers a caller: its one line and nothing else on standard
+# output (no completion written), and it reads one file, so no root.
+if [ "$CMD" = launcher ]; then load_config; cmd_launcher "$@"; exit $?; fi
 need_root
 load_config
 install_zsh_completion
 _tmp_dir=${TMPDIR:-/tmp}; _tmp_dir=${_tmp_dir%/}; : "${_tmp_dir:=/}"
-WORK=$(mktemp -d "$_tmp_dir/my-fda.XXXXXX") || err 00141 "mktemp failed"
+WORK=$(mktemp -d "$_tmp_dir/my-fda.XXXXXX") || err 00143 "mktemp failed"
 interrupt_traps
 printf '%s\n' "$$" > "$WORK/pid"
 cleanup_stale_work
