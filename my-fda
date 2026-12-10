@@ -18,6 +18,7 @@ QUIET=0; VRB=0
 CONFIG_ARG=""
 USER_ARG=""          # create --user: the user the launcher runs its target as
 GROUP_ARG=""         # create --group: that user's primary group instead of their own
+AGENT_ARG=0          # create --agent: USER's LaunchAgent starts the launcher, as USER, in USER's session
 RECOMMENDED=0        # remove --recommended: the grants list marks TO_REMOVE, instead of IDs
 CATCH=0              # denied --catch: wait for the next refusal instead of reading the past
 INSTALL=0            # --install: record what this machine lets my-fda do, in its config
@@ -283,7 +284,7 @@ GRANTS -- the "+" and "-" of System Settings > Full Disk Access
 
 LAUNCHERS -- /Library/PrivilegedHelperTools/my-fda-<NAME>, root:wheel 755,
   run only as root
-  create [<NAME>] <TARGET> [--user <USER> [--group <GROUP>]]
+  create [<NAME>] <TARGET> [--user <USER> [--group <GROUP> | --agent]]
                 build a launcher that runs TARGET (a script, or a Homebrew
                 binary by its stable path such as /opt/homebrew/bin/rsync)
                 with all its arguments; needs the Command Line Tools (cc).
@@ -296,15 +297,23 @@ LAUNCHERS -- /Library/PrivilegedHelperTools/my-fda-<NAME>, root:wheel 755,
                 --group (with --user): GROUP is the primary group instead
                 of USER's own -- what a LaunchDaemon's GroupName did; USER's
                 other groups stay.
+                --agent (with --user): USER's LaunchAgent starts the launcher
+                in USER's session, where Apple Events reach USER's apps; it
+                runs only as USER and switches nothing. Its Automation grant
+                (an app's "allow ... to control ...") is the click on the
+                prompt its first Apple Event to that app raises at USER's
+                screen.
   destroy <NAME> [go]
                 shows the launcher, its target, its grant and the daemon(s)
                 using it; with go, deletes the launcher and its grant
   status [<NAME>]
                 each launcher: its target, whether it is current[<source>]
                 or STALE (built from another launcher source than create
-                builds now), its grant, the LaunchDaemon that runs it
-  test <NAME>   starts that LaunchDaemon through launchd -- the only run that
-                proves the grant (a run from a Terminal uses the Terminal's)
+                builds now), its grant, the LaunchDaemon (or, built --agent,
+                its user's LaunchAgent) that runs it
+  test <NAME>   starts that LaunchDaemon (LaunchAgent) through launchd -- the
+                only run that proves the grant (a run from a Terminal uses the
+                Terminal's)
   launcher <NAME>
                 for a caller: one line, the launcher's path, a TAB, and the
                 user it runs its target as (root: built without --user);
@@ -368,9 +377,12 @@ USERS_DIR="/Users"
 # under DATA_BASE_DIR from the site file (/var/db without it), the user, the tool.
 BACKUP_DIR="$DATA_BASE_DIR/$(id -un)/my-fda"
 
-# Where launchers are installed, and where the daemons that run them live.
+# Where launchers are installed, where the daemons that run them live, and
+# where the LaunchAgent of a launcher built --agent lives: ~USER is its user's
+# home.
 HELPER_DIR="/Library/PrivilegedHelperTools"
 LAUNCHD_DIR="/Library/LaunchDaemons"
+LAUNCHD_AGENT_DIR="~USER/Library/LaunchAgents"
 
 # The Full Disk Access pane, for add.
 FDA_PANE_URL="x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
@@ -446,7 +458,7 @@ SYS_LAUNCHD_DIRS="/System/Library/LaunchDaemons /System/Library/LaunchAgents /Li
 _EOF
 }
 
-CONFIG_KEYS="TCC_DB USERS_DIR BACKUP_DIR HELPER_DIR LAUNCHD_DIR FDA_PANE_URL BREW_CELLARS SHELLS BREW_TREES GENERAL_TOOLS
+CONFIG_KEYS="TCC_DB USERS_DIR BACKUP_DIR HELPER_DIR LAUNCHD_DIR LAUNCHD_AGENT_DIR FDA_PANE_URL BREW_CELLARS SHELLS BREW_TREES GENERAL_TOOLS
   c_sqlite3 c_md5 c_mdfind c_open c_killall c_launchctl c_plutil c_cc c_xcode_select c_tccutil c_osascript c_codesign c_csreq MDM_OVERRIDES SYS_LAUNCHD_DIRS c_log c_ps c_lsof DENIED_LAST_DEFAULT c_pbcopy c_dscl c_id DENIED_SERVICES c_date c_git c_find"
 
 # sh: 0 not there, 1 there ([ -r ] it: unreadable is the error), 2 cannot tell
@@ -1909,8 +1921,10 @@ launcher_c() {
  *
  * Everyone may execute it -- the Full Disk Access pane loses a dragged-in
  * program its user cannot -- so it refuses to run unless started as root:
- * its LaunchDaemon. Signed with the hardened runtime, no DYLD_ variable can
- * put code into it before this check.
+ * its LaunchDaemon. Built with --agent, its user's LaunchAgent starts it in
+ * that user's session (where Apple Events reach the user's apps): it then
+ * runs only as that user and switches nothing. Signed with the hardened
+ * runtime, no DYLD_ variable can put code into it before this check.
  */
 #include <errno.h>
 #include <grp.h>
@@ -1933,8 +1947,21 @@ launcher_c() {
 __attribute__((used)) static const char marker[] = "MY-FDA-TARGET=" MY_FDA_TARGET;
 __attribute__((used)) static const char source_marker[] = "MY-FDA-SOURCE=" MY_FDA_SOURCE;
 
+#ifdef MY_FDA_AGENT
+#ifndef MY_FDA_USER
+#error "--agent goes with --user: build with -DMY_FDA_USER='\"user\"'"
+#endif
+__attribute__((used)) static const char agent_marker[] = "MY-FDA-AGENT=yes";
+#define MY_FDA_RUNS_AS "as " MY_FDA_USER ", started by its LaunchAgent"
+#else
+#define MY_FDA_RUNS_AS "as root, started by its LaunchDaemon"
+#endif
+
 #ifdef MY_FDA_USER
 __attribute__((used)) static const char user_marker[] = "MY-FDA-USER=" MY_FDA_USER;
+#endif
+
+#if defined(MY_FDA_USER) && !defined(MY_FDA_AGENT)
 #ifdef MY_FDA_GROUP
 __attribute__((used)) static const char group_marker[] = "MY-FDA-GROUP=" MY_FDA_GROUP;
 #define MY_FDA_AS MY_FDA_USER ":" MY_FDA_GROUP
@@ -1995,15 +2022,15 @@ int main(int argc, char **argv) {
 
     (void)argc;
     if (getuid() != MY_FDA_RUN_UID) {
-        fprintf(stderr, "ERROR 00086 [77]: my-fda-" MY_FDA_NAME ": runs only as root, started by its"
-                " LaunchDaemon -- not as uid %d\n", (int)getuid());
+        fprintf(stderr, "ERROR 00086 [77]: my-fda-" MY_FDA_NAME ": runs only " MY_FDA_RUNS_AS
+                " -- not as uid %d\n", (int)getuid());
         return 77;
     }
     argv[0] = (char *)MY_FDA_TARGET;
     signal(SIGTERM, forward);
     signal(SIGINT, forward);
     signal(SIGHUP, forward);
-#ifdef MY_FDA_USER
+#if defined(MY_FDA_USER) && !defined(MY_FDA_AGENT)
     if (!become_user()) return 70;
 #endif
 
@@ -2049,6 +2076,21 @@ user_of() { # <launcher>
 group_of() { # <launcher>
   LC_ALL=C grep -a -o 'MY-FDA-GROUP=[[:print:]]*' "$1" 2>/dev/null | head -n 1 | sed 's/^MY-FDA-GROUP=//'
 }
+# yes when a launcher was built --agent (its user's LaunchAgent starts it); empty: a LaunchDaemon.
+agent_of() { # <launcher>
+  LC_ALL=C grep -a -o 'MY-FDA-AGENT=[[:print:]]*' "$1" 2>/dev/null | head -n 1 | sed 's/^MY-FDA-AGENT=//'
+}
+
+# Where USER's LaunchAgents live: LAUNCHD_AGENT_DIR, ~USER as USER's home.
+agent_dir() { # <USER>
+  case "$LAUNCHD_AGENT_DIR" in
+    "~USER"*)
+      _hm=$("$c_dscl" . -read "/Users/$1" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p')
+      [ -n "$_hm" ] || err 00089 "no home for user '$1' (dscl . -read /Users/$1 NFSHomeDirectory) -- where its LaunchAgents live cannot be told"
+      printf '%s%s\n' "$_hm" "${LAUNCHD_AGENT_DIR#"~USER"}" ;;
+    *) printf '%s\n' "$LAUNCHD_AGENT_DIR" ;;
+  esac
+}
 
 # Where launcher <NAME> lives. No dot in its name: macOS takes what follows a
 # dot for an extension, files the launcher as a Document, and the Full Disk
@@ -2059,14 +2101,14 @@ launcher_path() { # <NAME>
 
 check_name() { # <NAME>
   case "$1" in
-    ""|*[!A-Za-z0-9._-]*) err 00089 "name '$1': letters, digits, '.', '_' and '-' only" ;;
+    ""|*[!A-Za-z0-9._-]*) err 00090 "name '$1': letters, digits, '.', '_' and '-' only" ;;
   esac
 }
 
-# Every LaunchDaemon's program: program<TAB>label<TAB>plist, into <FILE>.
-daemons_to() { # <FILE>
+# Every launchd job's program in <DIR>: program<TAB>label<TAB>plist, into <FILE>.
+jobs_to() { # <FILE> <DIR>
   : > "$1"
-  for _pl in "$LAUNCHD_DIR"/*.plist; do
+  for _pl in "$2"/*.plist; do
     [ -f "$_pl" ] || continue
     _pg=$("$c_plutil" -extract Program raw -o - "$_pl" 2>/dev/null) \
       || _pg=$("$c_plutil" -extract ProgramArguments.0 raw -o - "$_pl" 2>/dev/null) \
@@ -2074,6 +2116,19 @@ daemons_to() { # <FILE>
     _lb=$("$c_plutil" -extract Label raw -o - "$_pl" 2>/dev/null) || _lb="${_pl##*/}"
     printf '%s\t%s\t%s\n' "$_pg" "$_lb" "$_pl" >> "$1"
   done
+}
+
+# Who starts launcher <L>: sets _jd, the directory of the launchd jobs that
+# may run it; _jk, LaunchDaemon -- LaunchAgent when built --agent; _dm, their
+# launchd domain: system, or gui/<its user's uid>.
+job_home() { # <launcher>
+  if [ -n "$(agent_of "$1")" ]; then
+    _ju=$(user_of "$1")
+    _jd=$(agent_dir "$_ju") || exit 1
+    _jk=LaunchAgent; _dm="gui/$(id -u "$_ju")"
+  else
+    _jd=$LAUNCHD_DIR; _jk=LaunchDaemon; _dm=system
+  fi
 }
 
 # The NAME create takes when given none: the target's file name without
@@ -2088,66 +2143,82 @@ cmd_create() { # [NAME] <TARGET>
     1) set -- "$(name_of "$1")" "$1"
        msg "    > NAME $1, from the target's file name -- $US create <NAME> <TARGET> chooses another" ;;
     2) ;;
-    *) err 00090 "usage: $US create [<NAME>] <TARGET>" ;;
+    *) err 00091 "usage: $US create [<NAME>] <TARGET>" ;;
   esac
   check_name "$1"
-  case "$1" in *.*) err 00091 "name '$1': no '.' -- my-fda-$1 would look like a document, and the pane cannot add it" ;; esac
+  case "$1" in *.*) err 00092 "name '$1': no '.' -- my-fda-$1 would look like a document, and the pane cannot add it" ;; esac
   _t=$2
   _l=$(launcher_path "$1")
-  case "$_t" in /*) ;; *) err 00092 "target '$_t' must be an absolute path" ;; esac
-  case "$_t" in *\"*|*\\*) err 00093 "target '$_t': no '\"' or '\\' in the path" ;; esac
-  [ -f "$_t" ] && [ -x "$_t" ] || err 00094 "target '$_t' is not an executable file"
+  case "$_t" in /*) ;; *) err 00093 "target '$_t' must be an absolute path" ;; esac
+  case "$_t" in *\"*|*\\*) err 00094 "target '$_t': no '\"' or '\\' in the path" ;; esac
+  [ -f "$_t" ] && [ -x "$_t" ] || err 00095 "target '$_t' is not an executable file"
   for _cel in $BREW_CELLARS; do
     case "$_t" in "$_cel"/*)
-      err 00095 "target '$_t' is a Homebrew version path: it changes on upgrade -- use its stable path, /opt/homebrew/bin/${_t##*/}" ;;
+      err 00096 "target '$_t' is a Homebrew version path: it changes on upgrade -- use its stable path, /opt/homebrew/bin/${_t##*/}" ;;
     esac
   done
   for _sh in $SHELLS; do
-    [ "$_t" = "$_sh" ] && err 00096 "target '$_t' is a shell: every script it runs would get full disk access"
+    [ "$_t" = "$_sh" ] && err 00097 "target '$_t' is a shell: every script it runs would get full disk access"
   done
   if [ -n "$USER_ARG" ]; then
-    case "$USER_ARG" in (*[!A-Za-z0-9._-]*) err 00097 "--user '$USER_ARG': not a user name" ;; esac
-    _uid=$(id -u "$USER_ARG" 2>/dev/null) || err 00098 "--user '$USER_ARG': no such user on this machine"
-    [ "$_uid" != "0" ] || err 00099 "--user $USER_ARG: that is root -- leave --user out, a launcher runs as root anyway"
+    case "$USER_ARG" in (*[!A-Za-z0-9._-]*) err 00098 "--user '$USER_ARG': not a user name" ;; esac
+    _uid=$(id -u "$USER_ARG" 2>/dev/null) || err 00099 "--user '$USER_ARG': no such user on this machine"
+    [ "$_uid" != "0" ] || [ "$AGENT_ARG" = 0 ] || err 00100 "--user $USER_ARG --agent: root has no LaunchAgent session -- leave both out, a LaunchDaemon starts a launcher as root"
+    [ "$_uid" != "0" ] || err 00101 "--user $USER_ARG: that is root -- leave --user out, a launcher runs as root anyway"
+  fi
+  if [ "$AGENT_ARG" = 1 ]; then
+    [ -n "$USER_ARG" ] || err 00102 "--agent goes with --user: the user whose LaunchAgent starts the launcher, in that user's session"
+    [ -z "$GROUP_ARG" ] || err 00103 "--agent takes no --group: its launcher runs as its user, as the LaunchAgent starts it, and switches nothing"
+    _ad=$(agent_dir "$USER_ARG") || exit 1
   fi
   if [ -n "$GROUP_ARG" ]; then
-    [ -n "$USER_ARG" ] || err 00100 "--group goes with --user: it is the primary group the launcher takes when it becomes that user"
-    case "$GROUP_ARG" in (*[!A-Za-z0-9._-]*) err 00101 "--group '$GROUP_ARG': not a group name" ;; esac
+    [ -n "$USER_ARG" ] || err 00104 "--group goes with --user: it is the primary group the launcher takes when it becomes that user"
+    case "$GROUP_ARG" in (*[!A-Za-z0-9._-]*) err 00105 "--group '$GROUP_ARG': not a group name" ;; esac
     "$c_dscl" . -read "/Groups/$GROUP_ARG" PrimaryGroupID > /dev/null 2>&1 \
-      || err 00102 "--group '$GROUP_ARG': no such group on this machine"
+      || err 00106 "--group '$GROUP_ARG': no such group on this machine"
   fi
-  [ -e "$_l" ] && err 00103 "'$_l' exists -- a rebuild loses its grant; to rebuild on purpose: $US destroy $1 go, then create"
+  [ -e "$_l" ] && err 00107 "'$_l' exists -- a rebuild loses its grant; to rebuild on purpose: $US destroy $1 go, then create"
   if ! { [ -x "$c_cc" ] && "$c_xcode_select" -p > /dev/null 2>&1; }; then
-    err 00104 "no compiler: needs the Command Line Tools -- xcode-select --install"
+    err 00108 "no compiler: needs the Command Line Tools -- xcode-select --install"
   fi
   if [ ! -d "$HELPER_DIR" ]; then
     if [ "$(id -u)" = "0" ]; then run_echoed install -d -m 755 -o root -g wheel "$HELPER_DIR"
-    else run_echoed install -d -m 755 "$HELPER_DIR"; fi || err 00105 "cannot create '$HELPER_DIR'"
+    else run_echoed install -d -m 755 "$HELPER_DIR"; fi || err 00109 "cannot create '$HELPER_DIR'"
     msg "    > $HELPER_DIR (created: it did not exist -- macOS's place for root's helper programs)"
   fi
   PHASE="building the launcher -- nothing was installed yet"
   launcher_c > "$WORK/launcher.c"
   _src=$(launcher_source)
-  run_echoed "$c_cc" -O2 -Wall "-DMY_FDA_TARGET=\"$_t\"" "-DMY_FDA_NAME=\"$1\"" "-DMY_FDA_SOURCE=\"$_src\"" "-DMY_FDA_RUN_UID=$LAUNCHER_UID" ${USER_ARG:+"-DMY_FDA_USER=\"$USER_ARG\""} ${GROUP_ARG:+"-DMY_FDA_GROUP=\"$GROUP_ARG\""} \
+  # --agent: the launcher runs only as its user (LaunchAgent), else only as root
+  _ru=$LAUNCHER_UID; _agt=""
+  [ "$AGENT_ARG" = 1 ] && { _ru=$_uid; _agt=yes; }
+  run_echoed "$c_cc" -O2 -Wall "-DMY_FDA_TARGET=\"$_t\"" "-DMY_FDA_NAME=\"$1\"" "-DMY_FDA_SOURCE=\"$_src\"" "-DMY_FDA_RUN_UID=$_ru" ${USER_ARG:+"-DMY_FDA_USER=\"$USER_ARG\""} ${GROUP_ARG:+"-DMY_FDA_GROUP=\"$GROUP_ARG\""} ${_agt:+-DMY_FDA_AGENT} \
     -o "$WORK/launcher" "$WORK/launcher.c" > "$WORK/cc.log" 2>&1 \
-    || err 00106 "cc failed: $(cat "$WORK/cc.log")"
+    || err 00110 "cc failed: $(cat "$WORK/cc.log")"
   [ "$(marker_of "$WORK/launcher")" = "$_t" ] && [ "$(source_of "$WORK/launcher")" = "$_src" ] \
-    || err 00107 "the built launcher does not carry its target and source markers ($_src) -- not installed"
+    || err 00111 "the built launcher does not carry its target and source markers ($_src) -- not installed"
   [ "$(user_of "$WORK/launcher")" = "$USER_ARG" ] \
-    || err 00108 "the built launcher does not carry its user marker ($USER_ARG) -- not installed"
+    || err 00112 "the built launcher does not carry its user marker ($USER_ARG) -- not installed"
   [ "$(group_of "$WORK/launcher")" = "$GROUP_ARG" ] \
-    || err 00109 "the built launcher does not carry its group marker ($GROUP_ARG) -- not installed"
+    || err 00113 "the built launcher does not carry its group marker ($GROUP_ARG) -- not installed"
+  [ "$(agent_of "$WORK/launcher")" = "$_agt" ] \
+    || err 00114 "the built launcher does not carry its agent marker (${_agt:-none}) -- not installed"
   # cc only linker-signs, under the temp file's name: the Full Disk Access
   # pane takes such a file with + but loses it when dragged in (macOS 27,
   # 2026-10-26). A program with a real ad-hoc signature under its own name
   # is dragged in like any other program.
   run_echoed "$c_codesign" -s - -f -o runtime -i "my-fda-$1" "$WORK/launcher" > "$WORK/sign.log" 2>&1 \
-    || err 00110 "codesign failed: $(cat "$WORK/sign.log") -- not installed"
+    || err 00115 "codesign failed: $(cat "$WORK/sign.log") -- not installed"
   # 755: System Settings, running as the screen's user, loses a dragged-in
   # program that user cannot execute (2026-10-26); the launcher itself
   # refuses to run as anyone but root, so executing it grants nothing
   if [ "$(id -u)" = "0" ]; then run_echoed install -m 755 -o root -g wheel "$WORK/launcher" "$_l"
-  else run_echoed install -m 755 "$WORK/launcher" "$_l"; fi || err 00111 "cannot install '$_l'"
+  else run_echoed install -m 755 "$WORK/launcher" "$_l"; fi || err 00116 "cannot install '$_l'"
+  if [ "$AGENT_ARG" = 1 ]; then
+    msg "created $_l -> $_t, as $USER_ARG, started by its LaunchAgent [marker ok]"
+    msg "--> next: point $USER_ARG's LaunchAgent's Program at it (in $_ad), then $US test $1 -- its first Apple Event to an app raises the Automation prompt at $USER_ARG's screen; Full Disk Access too: $US add $_l"
+    return 0
+  fi
   msg "created $_l -> $_t${USER_ARG:+, as $USER_ARG${GROUP_ARG:+:$GROUP_ARG}} [marker ok]"
   msg "--> next: $US add $_l -- then point the LaunchDaemon's Program at it${USER_ARG:+ (and no UserName in it)}, and $US test $1"
 }
@@ -2164,7 +2235,7 @@ launcher_find() { # <NAME>
 # A launcher by name, or an error that names what exists.
 launcher_of() { # <NAME>
   check_name "$1"
-  launcher_find "$1" || err 00112 "no launcher '$1' ($(launcher_path "$1")) -- $US status lists them"
+  launcher_find "$1" || err 00117 "no launcher '$1' ($(launcher_path "$1")) -- $US status lists them"
 }
 
 # For a caller (my-ai decides by it whether a launcher must be rebuilt): one
@@ -2172,16 +2243,16 @@ launcher_of() { # <NAME>
 # built without --user; nothing and rc 1 when there is none. It reads the
 # file only, so it needs no root where the file is readable (755).
 cmd_launcher() { # <NAME>
-  [ $# -eq 1 ] || err 00113 "usage: $US launcher <NAME>"
+  [ $# -eq 1 ] || err 00118 "usage: $US launcher <NAME>"
   check_name "$1"
   _l=$(launcher_find "$1") || return 1
-  [ -r "$_l" ] || err 00114 "'$_l' cannot be read by $(id -un) -- whom it runs as cannot be told: run it as root"
+  [ -r "$_l" ] || err 00119 "'$_l' cannot be read by $(id -un) -- whom it runs as cannot be told: run it as root"
   _as=$(user_of "$_l")
   printf '%s\t%s\n' "$_l" "${_as:-root}"
 }
 
 cmd_status() { # [NAME]
-  [ $# -le 1 ] || err 00115 "usage: $US status [<NAME>]"
+  [ $# -le 1 ] || err 00120 "usage: $US status [<NAME>]"
   if [ $# -eq 1 ]; then
     launcher_of "$1" > "$WORK/launchers" || exit 1
   else
@@ -2196,7 +2267,7 @@ cmd_status() { # [NAME]
   fi
   PHASE="reading the grants -- nothing was changed"
   grants_to "$WORK/all"
-  daemons_to "$WORK/daemons"
+  jobs_to "$WORK/daemons" "$LAUNCHD_DIR"
   : > "$WORK/status"
   _now=$(launcher_source)
   while IFS= read -r _l; do
@@ -2210,11 +2281,15 @@ cmd_status() { # [NAME]
       _tn="${_tn:+$_tn; }stale: built from ${_s:-a source before markers}, create builds $_now -> $US destroy $_nm go, create, add (a rebuild loses the grant)"
       _s="STALE[${_s:-?}]"
     fi
-    [ -n "$_as" ] && _t="$_t (as $_as${_ag:+:$_ag})"
+    job_home "$_l"; _jf="$WORK/daemons"
+    if [ "$_jk" = LaunchAgent ]; then
+      _t="$_t (as $_as, LaunchAgent)"; _jf="$WORK/agents"
+      jobs_to "$_jf" "$_jd"
+    elif [ -n "$_as" ]; then _t="$_t (as $_as${_ag:+:$_ag})"; fi
     case "$_l" in */my-fda.*) _tn="${_tn:+$_tn; }old name (a dot): the pane cannot add it -> rebuild as my-fda-$_nm" ;; esac
     _g=$(awk -F '\t' -v c="$_l" '$2 == "1" && $3 == c { print $1 " " $4 }' "$WORK/all")
     if [ -z "$_g" ]; then _g="none"; _gn="no grant -> $US add $_l"; else _gn=""; fi
-    _u=$(awk -F '\t' -v l="$_l" '$1 == l { printf "%s%s", sep, $2; sep = "," }' "$WORK/daemons")
+    _u=$(awk -F '\t' -v l="$_l" '$1 == l { printf "%s%s", sep, $2; sep = "," }' "$_jf")
     [ -n "$_u" ] || _u="unused"
     _note="${_tn:-${_gn:--}}"
     [ -n "$_tn" ] && [ -n "$_gn" ] && _note="$_tn; $_gn"
@@ -2233,37 +2308,39 @@ cmd_status() { # [NAME]
 }
 
 cmd_test() { # <NAME>
-  [ $# -eq 1 ] || err 00116 "usage: $US test <NAME>"
+  [ $# -eq 1 ] || err 00121 "usage: $US test <NAME>"
   _l=$(launcher_of "$1") || exit 1
-  daemons_to "$WORK/daemons"
+  _as=$(user_of "$_l")
+  job_home "$_l"
+  jobs_to "$WORK/daemons" "$_jd"
   awk -F '\t' -v l="$_l" '$1 == l' "$WORK/daemons" > "$WORK/users"
   _k=$(wc -l < "$WORK/users" | tr -d ' ')
-  [ "$_k" != "0" ] || err 00117 "no LaunchDaemon in $LAUNCHD_DIR runs $_l -- set its Program to that path first"
-  [ "$_k" = "1" ] || err 00118 "$_k LaunchDaemons run $_l: $(cut -f 2 "$WORK/users" | tr '\n' ' ')-- start the one you mean: launchctl kickstart system/<label>"
+  [ "$_k" != "0" ] || err 00122 "no $_jk in $_jd runs $_l -- set its Program to that path first"
+  [ "$_k" = "1" ] || err 00123 "$_k ${_jk}s run $_l: $(cut -f 2 "$WORK/users" | tr '\n' ' ')-- start the one you mean: launchctl kickstart $_dm/<label>"
   _lb=$(cut -f 2 "$WORK/users"); _pl=$(cut -f 3 "$WORK/users")
-  _as=$(user_of "$_l")
-  if [ -n "$_as" ] && _un=$("$c_plutil" -extract UserName raw -o - "$_pl" 2>/dev/null); then
-    err 00119 "$_pl runs it as $_un, but $_l drops to $_as itself and must start as root -- take UserName out of the plist"
+  if [ "$_dm" = system ] && [ -n "$_as" ] && _un=$("$c_plutil" -extract UserName raw -o - "$_pl" 2>/dev/null); then
+    err 00124 "$_pl runs it as $_un, but $_l drops to $_as itself and must start as root -- take UserName out of the plist"
   fi
-  PHASE="starting system/$_lb -- if it started, it runs on under launchd"
-  if ! run_echoed "$c_launchctl" kickstart "system/$_lb" > "$WORK/kick" 2>&1; then
-    err 00120 "launchctl kickstart system/$_lb failed: $(cat "$WORK/kick") -- is it loaded? launchctl bootstrap system $_pl"
+  PHASE="starting $_dm/$_lb -- if it started, it runs on under launchd"
+  if ! run_echoed "$c_launchctl" kickstart "$_dm/$_lb" > "$WORK/kick" 2>&1; then
+    err 00125 "launchctl kickstart $_dm/$_lb failed: $(cat "$WORK/kick") -- is it loaded? launchctl bootstrap $_dm $_pl"
   fi
   _log=$("$c_plutil" -extract StandardErrorPath raw -o - "$_pl" 2>/dev/null) \
     || _log=$("$c_plutil" -extract StandardOutPath raw -o - "$_pl" 2>/dev/null) \
     || _log="none set in $_pl"
-  msg "started system/$_lb through launchd -- it runs under the grant of $_l${_as:+, as $_as}, as it will unattended"
+  msg "started $_dm/$_lb through launchd -- it runs under the grant of $_l${_as:+, as $_as}, as it will unattended"
   msg "    > its log: $_log"
-  msg "--> when it ends: launchctl print system/$_lb | grep 'last exit code'"
+  msg "--> when it ends: launchctl print $_dm/$_lb | grep 'last exit code'"
 }
 
 cmd_destroy() { # <NAME> [go]
   go_last destroy "$@"; eval "set -- $_args"
-  [ $# -eq 1 ] || err 00121 "usage: $US destroy <NAME> [go]"
+  [ $# -eq 1 ] || err 00126 "usage: $US destroy <NAME> [go]"
   _l=$(launcher_of "$1") || exit 1
   PHASE="reading the grants -- nothing was changed"
   grants_to "$WORK/all"
-  daemons_to "$WORK/daemons"
+  job_home "$_l"
+  jobs_to "$WORK/daemons" "$_jd"
   awk -F '\t' -v c="$_l" '$2 == "1" && $3 == c' "$WORK/all" > "$WORK/sel"
   _u=$(awk -F '\t' -v l="$_l" '$1 == l { printf "%s%s", sep, $2; sep = "," }' "$WORK/daemons")
   say "launcher  $_l -> $(marker_of "$_l")"
@@ -2276,7 +2353,7 @@ cmd_destroy() { # <NAME> [go]
   fi
   [ -s "$WORK/sel" ] && take_away "$WORK/sel"
   PHASE="deleting the launcher -- its grant is already gone"
-  run_echoed rm -f "$_l" || err 00122 "cannot delete '$_l'"
+  run_echoed rm -f "$_l" || err 00127 "cannot delete '$_l'"
   if [ -s "$WORK/sel" ]; then
     msg "destroyed $_l, its grant $TOOK -- TCC.db backup: $BACKUP_FILE"
   else
@@ -2384,7 +2461,8 @@ _my-fda() {
         remove)  _arguments '--recommended[every grant list marks -> remove]' '*:ID:(go)' ;;
         cleanup|reset) _values 'act' go ;;
         create)  _arguments '--user[the user the target runs as]:user:_users' \\
-                   '--group[that user'"'"'s primary group instead]:group:_groups' '*:target:_files' ;;
+                   '--group[that user'"'"'s primary group instead]:group:_groups' \\
+                   '--agent[that user'"'"'s LaunchAgent starts it, in their session]' '*:target:_files' ;;
         destroy) if (( CURRENT == 2 )); then _describe 'launcher' names; elif (( CURRENT == 3 )); then _values 'act' go; fi ;;
         status|test|launcher) _describe 'launcher' names ;;
       esac ;;
@@ -2457,7 +2535,8 @@ t_world() {
   eval "$(default_config | grep '^GENERAL_TOOLS=')"   # the shipped list, from its one owner
   c_sqlite3=/usr/bin/sqlite3; c_md5=/sbin/md5; c_plutil=/usr/bin/plutil
   c_cc=/usr/bin/cc; c_xcode_select=/usr/bin/xcode-select; c_codesign=/usr/bin/codesign; c_csreq=/usr/bin/csreq
-  c_dscl=/usr/bin/dscl; GROUP_ARG=""; c_git=$(command -v git)
+  c_dscl=/usr/bin/dscl; GROUP_ARG=""; AGENT_ARG=0; c_git=$(command -v git)
+  LAUNCHD_AGENT_DIR="$T_DIR/agents"
   c_killall=/usr/bin/true
   # the stubs of this run (t_stubs): they write into the test's own directory
   export T_DIR
@@ -3793,6 +3872,55 @@ t_user_launcher_never_runs_its_target_as_anyone_else() {
      && case "$_e" in *"cannot run as nobody"*"must start it as root"*) true ;; *) false ;; esac
   then t_pass; else t_fail "rc $_rc, ran '$(cat "$T_DIR/ran" 2>/dev/null)', '$_e', '$_o'"; fi
 }
+# --agent: its LaunchAgent starts it as its user, so it runs the target as that
+# user without switching -- and refuses any other uid, the target unrun.
+t_agent_launcher_runs_as_its_user_only() {
+  { [ -x "$c_cc" ] && "$c_xcode_select" -p > /dev/null 2>&1; } || { echo "  SKIP  $T_NAME -- no cc"; t_pass; return; }
+  [ "$(id -u)" = "0" ] && { echo "  SKIP  $T_NAME -- run as root"; t_pass; return; }
+  _me=$(id -un)
+  printf '%s\n' '#!/bin/sh' "id -un > '$T_DIR/ran'" > "$T_DIR/bin/job"; chmod 755 "$T_DIR/bin/job"
+  _o=$( (USER_ARG=$_me; AGENT_ARG=1; cmd_create job "$T_DIR/bin/job") 2>&1)
+  "$HELPER_DIR/my-fda-job" > "$T_DIR/out" 2>&1; _rc=$?
+  [ "$_rc" = 0 ] && [ "$(cat "$T_DIR/ran" 2>/dev/null)" = "$_me" ] && [ "$(agent_of "$HELPER_DIR/my-fda-job")" = yes ] \
+    && case "$_o" in *"as $_me, started by its LaunchAgent [marker ok]"*"$_me's LaunchAgent's Program"*) true ;; *) false ;; esac \
+    || { t_fail "as $_me: rc $_rc, ran '$(cat "$T_DIR/ran" 2>/dev/null)', '$(cat "$T_DIR/out")', '$_o'"; return; }
+  _o=$( (USER_ARG=nobody; AGENT_ARG=1; cmd_create other "$T_DIR/bin/job") 2>&1)
+  command rm -f "$T_DIR/ran"
+  _e=$("$HELPER_DIR/my-fda-other" 2>&1); _rc=$?
+  if [ "$_rc" = 77 ] && [ ! -e "$T_DIR/ran" ] \
+     && case "$_e" in *"runs only as nobody, started by its LaunchAgent -- not as uid $(id -u)"*) true ;; *) false ;; esac
+  then t_pass; else t_fail "as nobody: rc $_rc, ran: $([ -e "$T_DIR/ran" ] && echo yes || echo no), '$_e', '$_o'"; fi
+}
+t_create_agent_refuses_what_it_must() {
+  printf '#!/bin/sh\n' > "$T_DIR/bin/job"; chmod 755 "$T_DIR/bin/job"
+  _bad=""
+  ( AGENT_ARG=1; cmd_create job "$T_DIR/bin/job" ) > /dev/null 2>&1 && _bad="$_bad without-user"
+  _o=$( (USER_ARG=nobody; GROUP_ARG=staff; AGENT_ARG=1; cmd_create job "$T_DIR/bin/job") 2>&1) && _bad="$_bad with-group"
+  case "$_o" in *"--agent takes no --group"*) ;; *) _bad="$_bad '$_o'" ;; esac
+  _o=$( (USER_ARG=root; AGENT_ARG=1; cmd_create job "$T_DIR/bin/job") 2>&1) && _bad="$_bad root"
+  case "$_o" in *"root has no LaunchAgent session"*) ;; *) _bad="$_bad '$_o'" ;; esac
+  _o=$("$(self_path)" --agent list 2>&1) && _bad="$_bad --agent-with-list"
+  case "$_o" in *"--agent goes with create"*) ;; *) _bad="$_bad '$_o'" ;; esac
+  if [ -z "$_bad" ] && [ ! -e "$HELPER_DIR/my-fda-job" ]; then t_pass; else t_fail "accepted:$_bad"; fi
+}
+# Its job is its user's LaunchAgent (~USER: that user's home), never a
+# LaunchDaemon: status names the agent, test kickstarts it in gui/<uid>.
+t_status_and_test_know_an_agent_launcher() {
+  _me=$(id -un)
+  _h=$( (LAUNCHD_AGENT_DIR='~USER/Library/LaunchAgents'; agent_dir "$_me") 2>&1)
+  eval "_hm=~$_me"
+  [ "$_h" = "$_hm/Library/LaunchAgents" ] || { t_fail "~USER: '$_h', want '$_hm/Library/LaunchAgents'"; return; }
+  t_fake_user_launcher job "$T_DIR/bin/tool" "$_me"; printf 'MY-FDA-AGENT=yes\000\n' >> "$HELPER_DIR/my-fda-job"
+  mkdir -p "$LAUNCHD_AGENT_DIR"
+  (LAUNCHD_DIR=$LAUNCHD_AGENT_DIR; t_daemon_plist org.test.agent "$HELPER_DIR/my-fda-job")
+  _s=$(cmd_status 2>&1 | grep '^job ')
+  case "$_s" in *"$T_DIR/bin/tool (as $_me, LaunchAgent)"*"used by org.test.agent"*) ;; *) t_fail "status '$_s'"; return ;; esac
+  _o=$( (cmd_test job) 2>&1); _rc=$?
+  _log=$(cat "$T_DIR/stub/launchctl.log" 2>/dev/null)
+  if [ "$_rc" = 0 ] && [ "$_log" = "kickstart gui/$(id -u)/org.test.agent" ] \
+     && case "$_o" in *"started gui/$(id -u)/org.test.agent through launchd"*) true ;; *) false ;; esac
+  then t_pass; else t_fail "rc $_rc, launchctl '$_log', '$_o'"; fi
+}
 t_fake_user_launcher() { # <name> <target> <user> [<group>]
   printf 'junk\000MY-FDA-TARGET=%s\000MY-FDA-USER=%s\000junk\n' "$2" "$3" > "$HELPER_DIR/my-fda-$1"
   [ -z "${4:-}" ] || printf 'MY-FDA-GROUP=%s\000\n' "$4" >> "$HELPER_DIR/my-fda-$1"
@@ -4357,6 +4485,7 @@ run_list() {
                 t_create_group_refuses_what_it_must t_group_launcher_carries_its_group_and_never_runs_as_anyone_else \
                 t_status_shows_a_launchers_group \
                 t_status_and_test_know_a_user_launcher \
+                t_agent_launcher_runs_as_its_user_only t_create_agent_refuses_what_it_must t_status_and_test_know_an_agent_launcher \
                 t_launcher_names_the_user_it_runs_as t_launcher_needs_no_root t_launcher_unreadable_is_no_answer \
                 t_status_shows_target_grant_and_daemon t_status_flags_a_launcher_from_another_source_stale \
                 t_created_launcher_is_current t_test_kickstarts_the_one_daemon \
@@ -4383,7 +4512,7 @@ run_tests() { # [FILTER] | --titles FILE -- TAP-style: "1..N" first, then "ok K 
   # gate never passes on a test it did not run.
   if [ "${1:-}" = "--titles" ]; then
     _rt_e=$( { : < "${2:-}"; } 2>&1 ) \
-      || err 00123 "--run-tests --titles needs a file of test titles, one per line: '${2:-}' cannot be read -- the system says: ${_rt_e##*: }"
+      || err 00128 "--run-tests --titles needs a file of test titles, one per line: '${2:-}' cannot be read -- the system says: ${_rt_e##*: }"
   fi
   # Each test builds its own world, so the selected tests are dealt
   # round-robin into BLOCKS, one process per core, run in parallel (the
@@ -4457,19 +4586,20 @@ while [ "$_n" -gt 0 ]; do
     --stamp-version)  stamp_version; exit $? ;;
     -V|--verbose)     VRB=1 ;;
     -Q|--quiet)       QUIET=1 ;;
-    --config)         [ "$_n" -ge 1 ] || err 00124 "--config needs a file"; CONFIG_ARG="$1"; shift; _n=$((_n - 1)) ;;
+    --config)         [ "$_n" -ge 1 ] || err 00129 "--config needs a file"; CONFIG_ARG="$1"; shift; _n=$((_n - 1)) ;;
     --config=*)       CONFIG_ARG="${_a#--config=}" ;;
-    --user)           [ "$_n" -ge 1 ] || err 00125 "--user needs a user name"; USER_ARG="$1"; shift; _n=$((_n - 1)) ;;
+    --user)           [ "$_n" -ge 1 ] || err 00130 "--user needs a user name"; USER_ARG="$1"; shift; _n=$((_n - 1)) ;;
     --user=*)         USER_ARG="${_a#--user=}" ;;
-    --group)          [ "$_n" -ge 1 ] || err 00126 "--group needs a group name"; GROUP_ARG="$1"; shift; _n=$((_n - 1)) ;;
+    --group)          [ "$_n" -ge 1 ] || err 00131 "--group needs a group name"; GROUP_ARG="$1"; shift; _n=$((_n - 1)) ;;
     --group=*)        GROUP_ARG="${_a#--group=}" ;;
+    --agent)          AGENT_ARG=1 ;;
     --recommended)    RECOMMENDED=1 ;;
     --catch)          CATCH=1 ;;
-    --service)        [ "$_n" -ge 1 ] || err 00127 "--service needs a service: a part of its name (RemovableVolumes), or all"; SERVICE_SEL="$1"; shift; _n=$((_n - 1)) ;;
+    --service)        [ "$_n" -ge 1 ] || err 00132 "--service needs a service: a part of its name (RemovableVolumes), or all"; SERVICE_SEL="$1"; shift; _n=$((_n - 1)) ;;
     --service=*)      SERVICE_SEL="${_a#--service=}" ;;
-    --since)          [ "$_n" -ge 1 ] || err 00128 "--since needs a local time, YYYY-MM-DD HH:MM:SS"; SINCE_ARG="$1"; shift; _n=$((_n - 1)) ;;
+    --since)          [ "$_n" -ge 1 ] || err 00133 "--since needs a local time, YYYY-MM-DD HH:MM:SS"; SINCE_ARG="$1"; shift; _n=$((_n - 1)) ;;
     --since=*)        SINCE_ARG="${_a#--since=}" ;;
-    --until)          [ "$_n" -ge 1 ] || err 00129 "--until needs a local time, YYYY-MM-DD HH:MM:SS"; UNTIL_ARG="$1"; shift; _n=$((_n - 1)) ;;
+    --until)          [ "$_n" -ge 1 ] || err 00134 "--until needs a local time, YYYY-MM-DD HH:MM:SS"; UNTIL_ARG="$1"; shift; _n=$((_n - 1)) ;;
     --until=*)        UNTIL_ARG="${_a#--until=}" ;;
     --create-config)  if [ "$_n" -ge 1 ] && [ "${1#-}" = "$1" ]; then create_config "$1"; else create_config; fi; exit 0 ;;
     --create-config=*) create_config "${_a#--create-config=}"; exit 0 ;;
@@ -4480,8 +4610,8 @@ while [ "$_n" -gt 0 ]; do
                       esac ;;
     --install)        INSTALL=1 ;;
     --list|--denied|--add|--remove|--cleanup|--reset|--create|--destroy|--status|--test|--launcher)
-                      err 00130 "no such option; you mean \`$US ${_a#--}\`" ;;
-    -*)               err 00131 "unknown option '$_a' (--help)" ;;
+                      err 00135 "no such option; you mean \`$US ${_a#--}\`" ;;
+    -*)               err 00136 "unknown option '$_a' (--help)" ;;
     *)                set -- "$@" "$_a" ;;
   esac
 done
@@ -4490,19 +4620,20 @@ done
 CMD="${1:-}"; [ $# -gt 0 ] && shift
 case "$CMD" in
   list|denied|add|remove|cleanup|reset|create|destroy|status|test|launcher) ;;
-  rm)  err 00132 "no such command; you mean \`$US remove\`" ;;
-  install) err 00133 "no such command; you mean \`$US --install\`" ;;
+  rm)  err 00137 "no such command; you mean \`$US remove\`" ;;
+  install) err 00138 "no such command; you mean \`$US --install\`" ;;
   "")  [ "$INSTALL" = "1" ] || { usage 1>&2; exit 1; } ;;
-  *)   err 00134 "unknown command '$CMD' (--help)" ;;
+  *)   err 00139 "unknown command '$CMD' (--help)" ;;
 esac
-[ "$INSTALL" = "0" ] || [ -z "$CMD" ] || err 00135 "--install goes alone -- it records what this machine lets my-fda do"
-[ -z "$USER_ARG" ] || [ "$CMD" = create ] || err 00136 "--user goes with create -- the user a new launcher runs its target as"
-[ -z "$GROUP_ARG" ] || [ "$CMD" = create ] || err 00137 "--group goes with create -- with --user, the primary group a new launcher takes"
-[ "$CATCH" = "0" ] || [ "$CMD" = denied ] || err 00138 "--catch goes with denied -- it waits for the next refused check"
-[ -z "$SERVICE_SEL" ] || [ "$CMD" = denied ] || [ "$CMD" = list ] || err 00139 "--service goes with denied or list -- the TCC services whose refusals it reports, or whose grants it lists"
-[ -z "$SINCE_ARG" ] || [ "$CMD" = denied ] || err 00140 "--since goes with denied -- the local time its window starts at"
-[ -z "$UNTIL_ARG" ] || [ "$CMD" = denied ] || err 00141 "--until goes with denied -- with --since, the local time its window ends at"
-[ "$RECOMMENDED" = "0" ] || [ "$CMD" = remove ] || err 00142 "--recommended goes with remove -- the grants '$US list' marks '$TO_REMOVE'"
+[ "$INSTALL" = "0" ] || [ -z "$CMD" ] || err 00140 "--install goes alone -- it records what this machine lets my-fda do"
+[ -z "$USER_ARG" ] || [ "$CMD" = create ] || err 00141 "--user goes with create -- the user a new launcher runs its target as"
+[ -z "$GROUP_ARG" ] || [ "$CMD" = create ] || err 00142 "--group goes with create -- with --user, the primary group a new launcher takes"
+[ "$AGENT_ARG" = 0 ] || [ "$CMD" = create ] || err 00143 "--agent goes with create -- with --user, a new launcher that user's LaunchAgent starts"
+[ "$CATCH" = "0" ] || [ "$CMD" = denied ] || err 00144 "--catch goes with denied -- it waits for the next refused check"
+[ -z "$SERVICE_SEL" ] || [ "$CMD" = denied ] || [ "$CMD" = list ] || err 00145 "--service goes with denied or list -- the TCC services whose refusals it reports, or whose grants it lists"
+[ -z "$SINCE_ARG" ] || [ "$CMD" = denied ] || err 00146 "--since goes with denied -- the local time its window starts at"
+[ -z "$UNTIL_ARG" ] || [ "$CMD" = denied ] || err 00147 "--until goes with denied -- with --since, the local time its window ends at"
+[ "$RECOMMENDED" = "0" ] || [ "$CMD" = remove ] || err 00148 "--recommended goes with remove -- the grants '$US list' marks '$TO_REMOVE'"
 
 # launcher answers a caller: its one line and nothing else on standard
 # output (no completion written), and it reads one file, so no root.
@@ -4511,7 +4642,7 @@ need_root
 load_config
 install_zsh_completion
 _tmp_dir=${TMPDIR:-/tmp}; _tmp_dir=${_tmp_dir%/}; : "${_tmp_dir:=/}"
-WORK=$(mktemp -d "$_tmp_dir/my-fda.XXXXXX") || err 00143 "mktemp failed"
+WORK=$(mktemp -d "$_tmp_dir/my-fda.XXXXXX") || err 00149 "mktemp failed"
 interrupt_traps
 printf '%s\n' "$$" > "$WORK/pid"
 cleanup_stale_work
