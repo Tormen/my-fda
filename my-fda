@@ -10,8 +10,8 @@
 # SCRIPT_VERSION names the release these bytes are based on; only a release
 # commit sets it ('my-rollout release', which does not tag). SCRIPT_COMMIT is
 # the commit the build was stamped from, for a copy with no git beside it.
-SCRIPT_VERSION="0.7"
-SCRIPT_COMMIT="f0de1b8"
+SCRIPT_VERSION="0.8"
+SCRIPT_COMMIT="244c644"
 
 US="${0##*/}"
 QUIET=0; VRB=0
