@@ -67,6 +67,14 @@ grant.
   starts the target; when it cannot, the target does not run at all. The
   user is compiled in too (`MY-FDA-USER=<user>`), and `test` refuses a
   LaunchDaemon that would start such a launcher as anyone but root.
+- `create --agent --user <USER>`: for a job that sends Apple Events to
+  USER's apps. Automation ("allow ... to control ...") is granted per
+  program and per app, by a click on the prompt that program's first Apple
+  Event raises at USER's screen -- so the program must run in USER's
+  session: USER's LaunchAgent (`LAUNCHD_AGENT_DIR`, `~USER` its home)
+  starts the launcher, which runs only as USER (`MY-FDA-AGENT=yes`) and
+  switches nothing. `status` names the LaunchAgent; `test` kickstarts it in
+  `gui/<uid>`.
 
 - `add` puts the program into the Full Disk Access list switched OFF -- a
   row in TCC.db with auth 0 and the program's code requirement, TCC.db
@@ -92,10 +100,11 @@ grant.
     my-fda remove --recommended [go]  every grant that list marks '-> remove'
     my-fda cleanup [go]               the GONE grants: shows them; with go, takes them away
     my-fda reset [go]                 all grants at once, and what to give back
-    my-fda create [<NAME>] <TARGET>   build and install a launcher; NAME defaults to the target's file name (--user <USER>: the target runs as USER; --group <GROUP>: with that primary group)
+    my-fda create [<NAME>] <TARGET>   build and install a launcher; NAME defaults to the target's file name (--user <USER>: the target runs as USER; --group <GROUP>: with that primary group;
+                                      --agent: USER's LaunchAgent starts it, in USER's session)
     my-fda destroy <NAME> [go]        delete a launcher and its grant
-    my-fda status [<NAME>]            each launcher, its target, current or STALE, its grant, the daemon using it
-    my-fda test <NAME>                start that daemon through launchd
+    my-fda status [<NAME>]            each launcher, its target, current or STALE, its grant, the daemon (agent) using it
+    my-fda test <NAME>                start that daemon (agent) through launchd
     my-fda launcher <NAME>            for a caller: '<path> TAB <user>' (root: built without --user), rc 0;
                                       nothing and rc 1 when there is no such launcher
 
@@ -347,3 +356,19 @@ Return: exit 130, one line on stderr naming where it stopped, nothing after
 it run. A block runs in the background, where dash ignores SIGINT for good,
 so that test starts a fresh process through perl, which puts SIGINT back to
 its default (skipped without perl).
+
+## Learned
+
+### 2026-12-10 19:23  #FROM:https://www.macbartender.com/Bartender7/release_notes/
+
+- Bartender 7.0.4: "Updated some permission requests under Advanced settings to ask for
+  specific files instead of Full Disk Access. This is a fully optional experimental
+  feature, and Bartender does not require Full Disk Access to function."
+- App Management is named on none of macbartender.com's pages read then (the release
+  notes, `/bartender7/`, `/faq/`, `/Bartender5/PermissionIssues/`, `/Bartender6/support/`,
+  the support page for 7 and earlier); the permissions they name are Screen & System Audio
+  Recording and Accessibility. Bartender 7 has no FAQ or support page of its own (404).
+
+For my-fda: a refusal of Full Disk Access or App Management to Bartender 7
+(`com.surteesstudios.Bartender`) breaks nothing Bartender documents; leaving it refused
+(DENIED_IGNORE) costs at most its optional file-picking features.
