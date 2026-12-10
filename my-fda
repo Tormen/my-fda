@@ -3828,6 +3828,18 @@ t_launcher_passes_args_status_and_carries_its_target() {
   if [ "$_rc" = "3" ] && [ "$_ran" = "$T_DIR/bin/job|a b|c|" ] && [ "$_m" = "$T_DIR/bin/job" ]; then t_pass
   else t_fail "rc $_rc ran '$_ran' marker '$_m', '$_o'"; fi
 }
+# A caller started by launchd socket activation (inetdCompatibility) gets the
+# accepted socket as fd 0 and 1: the target must get the launcher's 0, 1, 2 as they are.
+t_launcher_hands_its_target_stdin_stdout_stderr() {
+  { [ -x "$c_cc" ] && "$c_xcode_select" -p > /dev/null 2>&1; } || { echo "  SKIP  $T_NAME -- no cc"; t_pass; return; }
+  printf '%s\n' '#!/bin/sh' 'read -r l; printf "out:%s\n" "$l"; printf "err:%s\n" "$l" >&2' > "$T_DIR/bin/job"
+  chmod 755 "$T_DIR/bin/job"
+  _o=$(cmd_create job "$T_DIR/bin/job" 2>&1)
+  _out=$(printf 'ping\n' | "$HELPER_DIR/my-fda-job" 2> "$T_DIR/err"); _rc=$?
+  _err=$(cat "$T_DIR/err" 2>/dev/null)
+  if [ "$_rc" = "0" ] && [ "$_out" = "out:ping" ] && [ "$_err" = "err:ping" ]; then t_pass
+  else t_fail "rc $_rc out '$_out' err '$_err', '$_o'"; fi
+}
 t_create_user_refuses_what_it_must() {
   printf '#!/bin/sh\n' > "$T_DIR/bin/job"; chmod 755 "$T_DIR/bin/job"
   _bad=""
@@ -4481,6 +4493,7 @@ run_list() {
                 t_launcher_is_readable_and_run_by_root_only \
                 t_as_root_open_runs_in_the_screen_users_session \
                 t_create_refuses_what_it_must t_launcher_passes_args_status_and_carries_its_target \
+                t_launcher_hands_its_target_stdin_stdout_stderr \
                 t_create_user_refuses_what_it_must t_user_launcher_never_runs_its_target_as_anyone_else \
                 t_create_group_refuses_what_it_must t_group_launcher_carries_its_group_and_never_runs_as_anyone_else \
                 t_status_shows_a_launchers_group \
