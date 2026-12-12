@@ -1754,7 +1754,8 @@ render_refusals() { # <grants FILE>
         else if (c ~ /^\//) note = "no grant -> " us " add " c
         else note = "no grant (an app) -> System Settings > Full Disk Access, +"
         st[i] = (av[k] == "0" ? "denied[0]" : "other[" av[k] "]") " reason[" ar[k] "]"
-        if (ig[k] == "1") note = "ignored (DENIED_IGNORE); " note
+        # left refused for good: what to do about a refusal is moot
+        if (ig[k] == "1") note = "ignored (DENIED_IGNORE)"
         ss[i] = (sv[k] == "" ? "?" : short(sv[k])); cnt[i] = n[k] "x"; nt[i] = note
         if (vrb == "1") vs[i] = via[k]
         else { vs[i] = via[k]; sub(/,.*/, "", vs[i]); sub(/.*\//, "", vs[i]); if (nv[k] > 1) vs[i] = vs[i] " (+" nv[k] - 1 ")" }
@@ -3615,7 +3616,10 @@ t_denied_ignore_leaves_out_the_programs_named() {
   _o=$( (DENIED_IGNORE="*EDCA|nothing"; QUIET=1; cmd_denied) 2>&1)
   case "$_o" in *edca*) t_fail "-Q listed it: '$_o'"; return ;; esac
   _o=$( (DENIED_IGNORE="*EDCA|nothing"; VRB=1; cmd_denied) 2>&1)
-  case "$_o" in *"com.epson.edca "*"ignored (DENIED_IGNORE); an app:"*) ;; *) t_fail "-V: '$_o'"; return ;; esac
+  case "$_o" in *"com.epson.edca "*"ignored (DENIED_IGNORE)"*) ;; *) t_fail "-V: '$_o'"; return ;; esac
+  # the real case (Bartender on macado, 2026-12-12): an ignored row still told
+  # to allow the app, or to add it to DENIED_IGNORE
+  case "$(printf '%s\n' "$_o" | grep '^com.epson.edca ')" in *"an app:"*|*"add com.epson.edca"*|*"System Settings"*) t_fail "-V advises on an ignored row: '$_o'"; return ;; esac
   _o=$( (DENIED_IGNORE="epson"; cmd_denied) 2>&1)
   case "$_o" in *"com.epson.edca "*) t_pass ;; *) t_fail "a name that is no whole name ignored it: '$_o'" ;; esac
 }
