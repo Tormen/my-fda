@@ -174,6 +174,13 @@ selection goes through the pipe `list` is made for:
   changes it. `denied` counts such lines in its summary and lists them only
   with `-V` (`other[kernel]`); `denied --catch` waits past them, and with
   `-V` stops at one too -- to look at what does it.
+- **Homebrew's sandbox.** A refusal whose `from` is Homebrew's portable ruby
+  (`.../Library/Homebrew/vendor/portable-ruby/<version>/bin/ruby`) is one of
+  brew's sandboxed workers: brew starts them as their own responsible process,
+  so that no privacy grant of whatever ran brew reaches them -- on purpose (see
+  Learned). No launcher reaches them and a grant would undo it: `denied`
+  counts such refusals in its summary and lists them only with `-V`;
+  `denied --catch` waits past them.
 - **An answer with no request.** tccd's answer whose request lines (the
   service, often the program too) are not in the log refuses nothing you
   can name: `denied` counts it in its summary and lists it only with `-V`,
@@ -358,6 +365,20 @@ so that test starts a fresh process through perl, which puts SIGINT back to
 its default (skipped without perl).
 
 ## Learned
+
+### 2026-12-15 23:50  #FROM:/opt/homebrew/Library/Homebrew/utils/disclaim.rb, extend/os/mac/sandbox.rb, os/mac/xcode.rb (Homebrew 7.0.21, ada)
+
+- brew starts its sandbox workers through `utils/disclaim.rb`: `posix_spawn` with
+  `responsibility_spawnattrs_setdisclaim`, then `sandbox-exec` and its portable ruby --
+  "Disclaim the parent's TCC responsibility for macOS sandbox workers where supported";
+  `Sandbox.disclaims_tcc_responsibility?` is true on macOS.
+- `unpack_strategy.rb`: "Disclaimed workers cannot inherit TCC access to external volumes."
+- `os/mac/xcode.rb` runs `xcodebuild -version`.
+
+For my-fda: a refusal from Homebrew's portable ruby, `via xcodebuild` or anything else
+it runs, is brew's own isolation at work; a launcher cannot reach a disclaimed worker, and
+a grant to the portable ruby (its path changes with every version) would hand every ruby
+script Full Disk Access. Seen on macado, 2026-12-15 19:24:06.
 
 ### 2026-12-10 19:23  #FROM:https://www.macbartender.com/Bartender7/release_notes/
 

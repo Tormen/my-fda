@@ -227,7 +227,9 @@ GRANTS -- the "+" and "-" of System Settings > Full Disk Access
                 with no tccd or sandboxd failure is another macOS
                 protection, not a privacy refusal: counted, -V shows it.
                 An answer whose request (the service) is not in the log
-                is nothing to act on: counted, -V shows it.
+                is nothing to act on: counted, -V shows it. So is a
+                refusal from Homebrew's portable ruby: brew keeps every
+                privacy grant from its sandboxed workers on purpose.
                 An app (a bundle id) is pointed at the pane, a program at
                 a launcher. DENIED_IGNORE names programs to leave out
                 (counted, -V shows them; -Q leaves them out too).
@@ -1451,9 +1453,15 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
       }
       return tn[x]
     }
-    function ignored(i) {              # a program DENIED_IGNORE names, as program, via or from
-      if (ignre == "") return 0
-      return (base(CL[i]) ~ ignre || base(VV[i]) ~ ignre || base(RR[i]) ~ ignre)
+    # why refusal i is left out of the listing: 0 it is not; 1 DENIED_IGNORE
+    # names it, as program, via or from; 2 Homebrew'"'"'s sandbox -- brew runs its
+    # sandboxed workers (its portable ruby) as their own responsible process, so
+    # that no privacy grant of whatever ran brew reaches them: on purpose, and
+    # no launcher reaches them either
+    function leftout(i) {
+      if (ignre != "" && (base(CL[i]) ~ ignre || base(VV[i]) ~ ignre || base(RR[i]) ~ ignre)) return 1
+      if (RR[i] ~ /\/Library\/Homebrew\/vendor\/portable-ruby\/[^\/]+\/bin\/ruby$/) return 2
+      return 0
     }
     function wanted(i) {               # of the services selected, and of the program
       # a refusal whose service is unknown ("") is still a refusal: only
@@ -1498,18 +1506,18 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
     }
     function emit(i, kind, j,   d1, d2, d3, d4) {
       if (!wanted(i)) return
-      ig = ((kind == "refused" || kind == "noanswer") && ignored(i)) ? 1 : 0
+      lo = (kind == "refused" || kind == "noanswer") ? leftout(i) : 0
       if (catch == "") {
         d1 = d2 = d3 = d4 = "-"
         if (j > 0) { d1 = SV[j]; d2 = AV[j]; d3 = AR[j]; d4 = TU[j] }
         else if (OP[i] != "") { d1 = OP[i]; d2 = PA[i]; d3 = WY[i]; d4 = IDN[i] }
         printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", T[i], CL[i], AV[i], VV[i], RR[i], PD[i], UU[i],
-          SV[i], AR[i], TU[i], IDN[i], kind, d1, d2, d3, d4, ig
+          SV[i], AR[i], TU[i], IDN[i], kind, d1, d2, d3, d4, lo
         return
       }
       # what --catch waits for: a refusal; with -V, as in a listing, also a
       # kernel refusal with no privacy check
-      if (kind == "probe" || (kind == "unpaired" && vrb != "1") || ig) return
+      if (kind == "probe" || (kind == "unpaired" && vrb != "1") || lo) return
       if (kind == "noanswer" || kind == "unpaired")
         printf "%s  %s  %s  %s  tccd %s  %s %s  for %s  pid %s\n", T[i], CL[i], (SV[i] == "" ? "?" : short(SV[i])),
           (kind == "unpaired" ? "other[kernel]" : "no answer[" WY[i] "]"), TU[i], OP[i], PA[i], IDN[i], PD[i]
@@ -1694,11 +1702,11 @@ render_refusals() { # <grants FILE>
     }
     FILENAME == ARGV[1] { g[$3] = $4; gd[$3] = $6; next }
     FILENAME == ARGV[2] { fl[$1] = $2; ap[$1] = $3; next }
-    ($12 == "probe" || $12 == "unpaired" || ($12 == "refused" && $8 == "") || $17 == "1") && vrb != "1" { next }
+    ($12 == "probe" || $12 == "unpaired" || ($12 == "refused" && $8 == "") || $17 != "0") && vrb != "1" { next }
     { k = $2 SUBSEP $3 SUBSEP $5 SUBSEP $8 SUBSEP $9 SUBSEP $10 SUBSEP $12 SUBSEP $13 SUBSEP $14 SUBSEP $17
       if (!(k in n)) { o[++rows] = k; first[k] = $1; last[k] = $1; cl[k] = $2; av[k] = $3; rs[k] = $5
                        sv[k] = $8; ar[k] = $9; tu[k] = $10; kind[k] = $12; pn[k] = $13 SUBSEP $14 SUBSEP $15 SUBSEP $16
-                       ig[k] = $17 }
+                       lo[k] = $17 }
       n[k]++; uid[k] = $7; pid[k] = $6; idn[k] = $11
       # held answers come out of order: the dates, local "YYYY-MM-DD HH:MM:SS", compare as strings
       if ($1 < first[k]) first[k] = $1
@@ -1755,7 +1763,8 @@ render_refusals() { # <grants FILE>
         else note = "no grant (an app) -> System Settings > Full Disk Access, +"
         st[i] = (av[k] == "0" ? "denied[0]" : "other[" av[k] "]") " reason[" ar[k] "]"
         # left refused for good: what to do about a refusal is moot
-        if (ig[k] == "1") note = "ignored (DENIED_IGNORE)"
+        if (lo[k] == "1") note = "ignored (DENIED_IGNORE)"
+        if (lo[k] == "2") note = "Homebrew'"'"'s sandbox: brew keeps every privacy grant from its sandboxed workers on purpose -- no launcher reaches them and a grant would undo it: nothing to do"
         ss[i] = (sv[k] == "" ? "?" : short(sv[k])); cnt[i] = n[k] "x"; nt[i] = note
         if (vrb == "1") vs[i] = via[k]
         else { vs[i] = via[k]; sub(/,.*/, "", vs[i]); sub(/.*\//, "", vs[i]); if (nv[k] > 1) vs[i] = vs[i] " (+" nv[k] - 1 ")" }
@@ -1850,21 +1859,24 @@ cmd_denied() { # [PROGRAM] [LAST]
   [ "${_rc:-1}" = "0" ] || err 00082 "log show failed: $(cat "$WORK/log.err")"
   _r=$(cat "$WORK/counts" 2>/dev/null)
   # listed: refused, and refused with no answer, unless DENIED_IGNORE names
-  # the program; counted, and shown only with -V: probes, kernel refusals
-  # with no privacy check, ignored programs, answers whose request (the
-  # service) is not in the log -- none of these is anything to act on
-  awk -F '\t' '(($12 == "refused" && $8 != "") || $12 == "noanswer") && $17 != "1"' "$WORK/checks" > "$WORK/refused"
+  # the program or it is Homebrew's sandbox; counted, and shown only with -V:
+  # probes, kernel refusals with no privacy check, ignored programs,
+  # Homebrew's sandbox, answers whose request (the service) is not in the
+  # log -- none of these is anything to act on
+  awk -F '\t' '(($12 == "refused" && $8 != "") || $12 == "noanswer") && $17 == "0"' "$WORK/checks" > "$WORK/refused"
   _pb=$(awk -F '\t' '$12 == "probe" { n++ } END { print n+0 }' "$WORK/checks")
   _ot=$(awk -F '\t' '$12 == "unpaired" { n++ } END { print n+0 }' "$WORK/checks")
   _ig=$(awk -F '\t' '$17 == "1" { n++ } END { print n+0 }' "$WORK/checks")
-  _un=$(awk -F '\t' '$12 == "refused" && $8 == "" && $17 != "1" { n++ } END { print n+0 }' "$WORK/checks")
+  _hb=$(awk -F '\t' '$17 == "2" { n++ } END { print n+0 }' "$WORK/checks")
+  _un=$(awk -F '\t' '$12 == "refused" && $8 == "" && $17 == "0" { n++ } END { print n+0 }' "$WORK/checks")
   _pr=""
   [ "$_pb" = "0" ] || _pr="; $_pb probe(s) a narrower grant then allowed"
   [ "$_ot" = "0" ] || _pr="$_pr; $_ot kernel refusal(s) with no privacy check"
   [ "$_ig" = "0" ] || _pr="$_pr; $_ig ignored (DENIED_IGNORE)"
+  [ "$_hb" = "0" ] || _pr="$_pr; $_hb of Homebrew's sandbox, refused on purpose"
   [ "$_un" = "0" ] || _pr="$_pr; $_un answer(s) whose request is not in the log"
   [ -z "$_pr" ] || _pr="$_pr (-V)"
-  if [ ! -s "$WORK/refused" ] && { [ "$((_pb + _ot + _ig + _un))" = "0" ] || [ "$VRB" != "1" ]; }; then
+  if [ ! -s "$WORK/refused" ] && { [ "$((_pb + _ot + _ig + _hb + _un))" = "0" ] || [ "$VRB" != "1" ]; }; then
     # tccd answers checks all the time on a running Mac, so a window with
     # none is one the log no longer holds (its Default lines age out first,
     # while some Error lines stay): "nothing refused" would be a guess
@@ -3623,6 +3635,30 @@ t_denied_ignore_leaves_out_the_programs_named() {
   _o=$( (DENIED_IGNORE="epson"; cmd_denied) 2>&1)
   case "$_o" in *"com.epson.edca "*) t_pass ;; *) t_fail "a name that is no whole name ignored it: '$_o'" ;; esac
 }
+# Homebrew's sandbox: brew runs its sandboxed workers -- its portable ruby --
+# as their own responsible process, keeping every privacy grant from them on
+# purpose; a refusal of theirs is counted and shown with -V, never handed on
+# as a launcher or a grant to add. The real case: macado, 2026-12-15 19:24:06,
+# 'portable-ruby/4.0.10/bin/ruby SystemPolicyAllFiles denied[0] reason[5]
+# via xcodebuild from ruby' was told 'a general tool ... -> give its job a
+# launcher'. Another ruby, run by itself, keeps its advice.
+t_denied_leaves_homebrews_sandbox_out() {
+  _hr=/opt/homebrew/Library/Homebrew/vendor/portable-ruby/4.0.10/bin/ruby
+  { t_check 191 4.1 "$SERVICE" "$_hr" /usr/bin/xcodebuild 0 19:24:06
+    t_check 191 4.2 "$SERVICE" /opt/homebrew/opt/ruby/bin/ruby /opt/homebrew/opt/ruby/bin/ruby 0 19:24:07; } > "$T_DIR/tccd.log"
+  _o=$(cmd_denied 2>&1)
+  case "$_o" in *portable-ruby*) t_fail "listed Homebrew's sandbox: '$_o'"; return ;; esac
+  case "$_o" in *"/opt/homebrew/opt/ruby/bin/ruby "*"a general tool"*"launcher"*"1 refused check(s) from 1 program(s)"*"; 1 of Homebrew's sandbox, refused on purpose (-V)"*) ;; *) t_fail "default: '$_o'"; return ;; esac
+  _o=$(QUIET=1 cmd_denied 2>&1)
+  case "$_o" in *portable-ruby*) t_fail "-Q listed it: '$_o'"; return ;; esac
+  _o=$(VRB=1 cmd_denied 2>&1)
+  _l=$(printf '%s\n' "$_o" | grep "^$_hr ")
+  case "$_l" in *"via /usr/bin/xcodebuild"*"Homebrew's sandbox: brew keeps every privacy grant from its sandboxed workers on purpose"*"nothing to do"*) ;; *) t_fail "-V: '$_o'"; return ;; esac
+  case "$_l" in *"$US create"*|*"$US add"*|*"general tool"*) t_fail "-V advises on Homebrew's sandbox: '$_l'"; return ;; esac
+  # --catch waits past it for a refusal that is one
+  _o=$( (CATCH=1; cmd_denied) 2>&1)
+  case "$_o" in *portable-ruby*) t_fail "--catch stopped at Homebrew's sandbox: '$_o'" ;; *"/opt/homebrew/opt/ruby/bin/ruby  SystemPolicyAllFiles  refused[0]"*) t_pass ;; *) t_fail "--catch: '$_o'" ;; esac
+}
 # denied streams log show straight into refusals: no raw $WORK/log spooled to
 # disk, counts stay exact, and a failing log show still fails loudly.
 t_denied_streams_without_spooling_log() {
@@ -4491,7 +4527,7 @@ run_list() {
     t_denied_selects_the_services t_denied_takes_a_program_by_name_or_path t_denied_reports_without_the_grants \
     t_denied_reports_a_refusal_tccd_never_answered t_denied_a_no_answer_from_a_launcher_asks_for_no_launcher t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher t_denied_a_no_answer_for_apples_own_says_so t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second \
     t_denied_service_part_leaves_out_an_unknown_service t_denied_since_reads_from_a_local_time t_denied_until_ends_a_since_window \
-    t_denied_counts_kernel_refusals_with_no_privacy_check t_denied_tells_an_app_from_a_job t_denied_ignore_leaves_out_the_programs_named \
+    t_denied_counts_kernel_refusals_with_no_privacy_check t_denied_tells_an_app_from_a_job t_denied_ignore_leaves_out_the_programs_named t_denied_leaves_homebrews_sandbox_out \
     t_denied_streams_without_spooling_log t_startup_cleans_stale_work_and_keeps_live \
                 t_add_takes_a_file_the_screen_user_reads_through_a_group \
                 t_launcher_is_readable_and_run_by_root_only \
