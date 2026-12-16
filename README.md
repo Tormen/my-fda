@@ -206,6 +206,14 @@ selection goes through the pipe `list` is made for:
   and folder protections); `--service <SERVICE>` every service whose name
   holds SERVICE, ignoring case (`volumes`, `Camera`), `--service all` every
   one.
+- **A window the log no longer holds.** tccd answers checks all the time on
+  a running Mac, so its first answer read is where the log's tccd lines
+  begin. With none in the window, `denied` says `no tccd answer ...: what
+  was refused cannot be told`, never "nothing refused"; when the first came
+  over an hour after the window began, its summary adds `the log's tccd
+  answers reach back only to <first>, not to <start>` -- the log's Default
+  lines aged out (horse, 2026-12-16: a 30d look whose first answer was
+  minutes old), or the Mac was off, which the log cannot tell apart.
 - **Without Full Disk Access** -- a LaunchDaemon's run -- `denied` still
   reads the log; the grants it cannot read are named in one line, and what
   to do is then from the log alone. `-Q` prints the lines alone.

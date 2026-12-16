@@ -233,6 +233,9 @@ GRANTS -- the "+" and "-" of System Settings > Full Disk Access
                 An app (a bundle id) is pointed at the pane, a program at
                 a launcher. DENIED_IGNORE names programs to leave out
                 (counted, -V shows them; -Q leaves them out too).
+                The summary says how far back the log's tccd answers
+                reach when the first came over an hour after the window
+                began: what was refused before it cannot be told.
                 PROGRAM: a name (git) matches the program, via or from,
                 ignoring case; a path matches that file, its links
                 followed. A LAST starts with a digit, or is boot.
@@ -428,6 +431,7 @@ c_ps="/bin/ps"
 c_lsof="/usr/sbin/lsof"
 c_id="/usr/bin/id"
 c_date="/bin/date"
+c_sysctl="/usr/sbin/sysctl"
 c_git="/usr/bin/git"
 c_find="/usr/bin/find"
 
@@ -1812,6 +1816,40 @@ check_time() { # <OPTION> <TIME>
   [ "$_ct" = "$2" ] || err 00073 "$1 '$2': no such time [$c_date reads it as '$_ct']"
 }
 
+# Where the window asked of log show begins, in seconds since the epoch:
+# --start's local time, --last's interval before now (log show takes a bare
+# number as seconds), or the last boot.
+window_start() { # --start <TIME> [--end <TIME>] | --last <LAST>
+  case "$1|$2" in
+    --start\|*) "$c_date" -j -f '%Y-%m-%d %H:%M:%S' "$2" +%s ;;
+    --last\|boot)                      # { sec = 1765300000, usec = 12 } Tue Dec ...
+      _ws=$("$c_sysctl" -n kern.boottime); _ws=${_ws#*sec = }; printf '%s\n' "${_ws%%,*}" ;;
+    --last\|*d) echo $(($("$c_date" +%s) - ${2%d} * 86400)) ;;
+    --last\|*h) echo $(($("$c_date" +%s) - ${2%h} * 3600)) ;;
+    --last\|*m) echo $(($("$c_date" +%s) - ${2%m} * 60)) ;;
+    *)          echo $(($("$c_date" +%s) - $2)) ;;
+  esac
+}
+
+# How far back the log's tccd answers reach, when that is short of the
+# window: tccd answers checks all the time on a running Mac, so a first
+# answer that came over an hour after the window began is where the log's
+# tccd lines begin (its Default lines age out first) -- or where the Mac
+# came on, which the log cannot tell apart. Either way, what was refused
+# before it cannot be told. Prints the note for the summary, or nothing.
+# horse, 2026-12-16 23:22: a 30d look read 2 answers, the first 23:18:05,
+# and said "nothing refused in the last 30d" -- its own run had read a
+# refusal at 13:59:30.
+log_reach() { # <window start, epoch> <the counts: [tccd answers read: N, the first YYYY-MM-DD HH:MM:SS...]>
+  case "$1" in ""|*[!0-9]*) return 0 ;; esac   # no start known: the first answer read stands alone
+  case "$2" in *"tccd answers read: "*", the first "*) ;; *) return 0 ;; esac
+  _lf=${2#*, the first }; _lf=$(printf '%.19s' "$_lf")
+  _lt=$("$c_date" -j -f '%Y-%m-%d %H:%M:%S' "$_lf" +%s) || return 0
+  [ "$((_lt - $1))" -gt 3600 ] || return 0
+  printf " -- the log's tccd answers reach back only to %s, not to %s: what was refused before then cannot be told" \
+    "$_lf" "$("$c_date" -r "$1" '+%Y-%m-%d %H:%M:%S')"
+}
+
 cmd_denied() { # [PROGRAM] [LAST]
   _prog=""; _last=""
   for _a in "$@"; do
@@ -1852,12 +1890,14 @@ cmd_denied() { # [PROGRAM] [LAST]
   # exit code and raw line counts.
   [ "$VRB" = "1" ] && printf ' >>> %s show --style compact %s --predicate %s\n' "$c_log" "$*" "$REFUSAL_PREDICATE"
   : > "$WORK/log.rc"; : > "$WORK/counts"
+  _from=$(window_start "$@")
   { "$c_log" show --style compact "$@" --predicate "$REFUSAL_PREDICATE" 2> "$WORK/log.err"
     printf '%s\n' "$?" > "$WORK/log.rc"
   } | refusals "" "$_progarg" "$WORK/counts" > "$WORK/checks"
   _rc=$(cat "$WORK/log.rc")
   [ "${_rc:-1}" = "0" ] || err 00082 "log show failed: $(cat "$WORK/log.err")"
   _r=$(cat "$WORK/counts" 2>/dev/null)
+  _r="$_r$(log_reach "$_from" "$_r")"
   # listed: refused, and refused with no answer, unless DENIED_IGNORE names
   # the program or it is Homebrew's sandbox; counted, and shown only with -V:
   # probes, kernel refusals with no privacy check, ignored programs,
@@ -3119,6 +3159,27 @@ t_denied_without_a_tccd_answer_does_not_claim_nothing_refused() {
   _o=$( (SINCE_ARG='2026-12-09 18:40:00'; UNTIL_ARG='2026-12-09 18:50:00'; SERVICE_SEL=all; VRB=1; cmd_denied) 2>&1)
   case "$_o" in *"nothing refused"*) t_fail "claims nothing refused: '$_o'"; return ;; esac
   case "$_o" in *"no tccd answer from 2026-12-09 18:40:00 to 2026-12-09 18:50:00 (every service) -- the log no longer holds tccd's lines from then (tccd answers all the time): what was refused cannot be told") t_pass ;; *) t_fail "got '$_o'" ;; esac
+}
+# horse, 2026-12-16 23:22, as root: 'my-fda denied
+# com.surteesstudios.Bartender 30d -V' said 'nothing refused in the last 30d
+# (...) [tccd answers read: 2, the first 2026-12-16 23:18:05]' -- the log's
+# tccd lines began minutes before, and horse's own run had read Bartender
+# refused at 13:59:30. The log starting minutes ago, for a LAST, a --since,
+# boot; and one starting within the hour, which says nothing.
+t_denied_says_how_far_back_the_log_reaches() {
+  _now=$("$c_date" '+%Y-%m-%d %H:%M:%S')
+  t_check 191 1.1 "$SERVICE" /usr/sbin/sshd /usr/libexec/sshd-session 2 | sed "s/^2026-10-25 10:01:30/$_now/" > "$T_DIR/tccd.log"
+  _o=$(cmd_denied 30d 2>&1)
+  case "$_o" in *"nothing refused in the last 30d (services kTCCServiceSystemPolicy*) [tccd answers read: 1, the first $_now] -- the log's tccd answers reach back only to $_now, not to "*": what was refused before then cannot be told") ;; *) t_fail "30d: '$_o'"; return ;; esac
+  t_check 191 1.1 "$SERVICE" "$T_DIR/bin/tool" "$T_DIR/bin/tool" 0 > "$T_DIR/tccd.log"
+  _o=$( (SINCE_ARG="2026-10-24 10:00:00"; cmd_denied) 2>&1)
+  case "$_o" in *"1 refused check(s) from 1 program(s) since 2026-10-24 10:00:00 ("*"[tccd answers read: 1, the first 2026-10-25 10:01:30] -- the log's tccd answers reach back only to 2026-10-25 10:01:30, not to 2026-10-24 10:00:00: what was refused before then cannot be told") ;; *) t_fail "since: '$_o'"; return ;; esac
+  _o=$( (SINCE_ARG="2026-10-25 09:01:30"; cmd_denied) 2>&1)
+  case "$_o" in *"reach back"*) t_fail "within the hour: '$_o'"; return ;; esac
+  printf '%s\n' '#!/bin/sh' "echo '{ sec = $("$c_date" -j -f '%Y-%m-%d %H:%M:%S' '2026-10-25 08:00:00' +%s), usec = 12 } Sun Oct 25 08:00:00 2026'" > "$T_DIR/stub/sysctl"
+  chmod 755 "$T_DIR/stub/sysctl"
+  _o=$( (c_sysctl="$T_DIR/stub/sysctl"; cmd_denied boot) 2>&1)
+  case "$_o" in *"reach back only to 2026-10-25 10:01:30, not to 2026-10-25 08:00:00: what"*) t_pass ;; *) t_fail "boot: '$_o'" ;; esac
 }
 # One program refused from an ssh login and from a job with no parent macOS
 # names: two causes, two fixes -- folded into one row, the ssh one would hide
@@ -4520,6 +4581,7 @@ run_list() {
                 t_list_dates_are_local_time t_list_service_shows_other_services_grants t_list_service_reads_each_users_tcc_db t_list_service_tells_a_hidden_user_db_from_a_missing_one \
                 t_denied_names_the_program_how_often_and_via t_denied_joins_checks_by_tccd_and_msgid_not_by_order \
                 t_denied_says_what_to_do_from_the_grant t_python_by_app_id_is_a_general_tool t_denied_none_says_so_with_the_count t_denied_without_a_tccd_answer_does_not_claim_nothing_refused \
+                t_denied_says_how_far_back_the_log_reaches \
                 t_denied_passes_the_window_and_refuses_a_bad_one t_denied_tells_an_ssh_login_from_a_job_with_no_parent \
     t_denied_catch_shows_the_refused_process_and_its_parents t_denied_catch_takes_no_window_and_goes_with_denied_only \
     t_list_points_a_refused_tool_at_its_job_not_at_remove \
