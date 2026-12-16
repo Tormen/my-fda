@@ -383,6 +383,8 @@ its default (skipped without perl).
   88, com.apple.TCC 9, xpc 5) -- the 11 LaunchServices lines from before 23:19 that a look at 23:45 read
   were gone too.
 - No `quarantined` line for tccd. tccd's mode: Inherit; com.apple.TCC's: `INFO PERSIST_DEFAULT`.
+- The 145 came from `log show` without `--info`, and the 23:45 look marked tccd's last line `Df`:
+  they are Default lines, not Info lines kept only in memory.
 - tccd: pid 186 (system, since boot) and pid 66516 (me, since 2026-11-24 01:59).
 
 For my-fda: tccd's lines are gone from the store, every subsystem of them, not merely missed by
