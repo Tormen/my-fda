@@ -375,6 +375,20 @@ its default (skipped without perl).
 
 ## Learned
 
+### 2026-12-16 23:56  #FROM:log show, log config --status, ps (macOS 26.5.1 25F80, horse, as root)
+
+- tccd's `AUTHREQ_RESULT` lines over 2d: 1, in the 23h hour, alike by `process == "tccd"`, by
+  `processImagePath ENDSWITH "/tccd"` and from any process.
+- Every tccd line over 2d, by its binary's path: 145, all in the 23h hour (Security 43, LaunchServices
+  88, com.apple.TCC 9, xpc 5) -- the 11 LaunchServices lines from before 23:19 that a look at 23:45 read
+  were gone too.
+- No `quarantined` line for tccd. tccd's mode: Inherit; com.apple.TCC's: `INFO PERSIST_DEFAULT`.
+- tccd: pid 186 (system, since boot) and pid 66516 (me, since 2026-11-24 01:59).
+
+For my-fda: tccd's lines are gone from the store, every subsystem of them, not merely missed by
+`process == "tccd"`: `denied`'s predicate stands. On horse they lasted about an hour this time, while
+other processes' `com.apple.TCC` lines reach back 2d; why is not known.
+
 ### 2026-12-16 23:45  #FROM:log show, sysctl kern.boottime, /var/db/diagnostics (macOS 26.5.1 25F80, horse, as root)
 
 - No reboot since 2026-11-23 15:55; tccd (pid 66516) ran all of 2026-12-16; disk 8% used.
@@ -386,7 +400,7 @@ its default (skipped without perl).
 
 For my-fda: on a Mac that has not rebooted, tccd's answers can be gone from the log within hours
 while the store still holds other lines of the same day -- hence `denied`'s note on how far back
-they reach. Where they went is not known.
+they reach.
 
 ### 2026-12-15 23:50  #FROM:/opt/homebrew/Library/Homebrew/utils/disclaim.rb, extend/os/mac/sandbox.rb, os/mac/xcode.rb (Homebrew 7.0.21, ada)
 
