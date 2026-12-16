@@ -1834,9 +1834,10 @@ window_start() { # --start <TIME> [--end <TIME>] | --last <LAST>
 # How far back the log's tccd answers reach, when that is short of the
 # window: tccd answers checks all the time on a running Mac, so a first
 # answer that came over an hour after the window began is where the log's
-# tccd lines begin (its Default lines age out first) -- or where the Mac
-# came on, which the log cannot tell apart. Either way, what was refused
-# before it cannot be told. Prints the note for the summary, or nothing.
+# tccd lines begin -- they can be gone within hours while the store keeps
+# other lines of the same day (horse, no reboot: README, Learned) -- or where
+# the Mac came on. Either way, what was refused before it cannot be told.
+# Prints the note for the summary, or nothing.
 # horse, 2026-12-16 23:22: a 30d look read 2 answers, the first 23:18:05,
 # and said "nothing refused in the last 30d" -- its own run had read a
 # refusal at 13:59:30.

@@ -211,9 +211,10 @@ selection goes through the pipe `list` is made for:
   begin. With none in the window, `denied` says `no tccd answer ...: what
   was refused cannot be told`, never "nothing refused"; when the first came
   over an hour after the window began, its summary adds `the log's tccd
-  answers reach back only to <first>, not to <start>` -- the log's Default
-  lines aged out (horse, 2026-12-16: a 30d look whose first answer was
-  minutes old), or the Mac was off, which the log cannot tell apart.
+  answers reach back only to <first>, not to <start>` -- tccd's lines can
+  be gone within hours on a Mac that never rebooted (horse, 2026-12-16: a
+  30d look whose first answer was minutes old; see Learned), or the Mac
+  was off.
 - **Without Full Disk Access** -- a LaunchDaemon's run -- `denied` still
   reads the log; the grants it cannot read are named in one line, and what
   to do is then from the log alone. `-Q` prints the lines alone.
@@ -373,6 +374,19 @@ so that test starts a fresh process through perl, which puts SIGINT back to
 its default (skipped without perl).
 
 ## Learned
+
+### 2026-12-16 23:45  #FROM:log show, sysctl kern.boottime, /var/db/diagnostics (macOS 26.5.1 25F80, horse, as root)
+
+- No reboot since 2026-11-23 15:55; tccd (pid 66516) ran all of 2026-12-16; disk 8% used.
+- `com.apple.TCC`: `INFO PERSIST_DEFAULT`; no logging settings file of its own.
+- Stores: Persist 502M (oldest 2026-12-15 09:13), Special 511M (oldest 2026-11-25), HighVolume empty.
+- `com.apple.TCC` lines of the last 2d: 61866, the first 2026-12-15 00:05 (FolderActionsDispatcher).
+- `process == "tccd"` on 2026-12-16 00:00-23:19: 11 lines, LaunchServices' only -- none of tccd's
+  answers, though a run at 23:11 had read one at 13:59:30; a look at 23:22 found the first at 23:18:05.
+
+For my-fda: on a Mac that has not rebooted, tccd's answers can be gone from the log within hours
+while the store still holds other lines of the same day -- hence `denied`'s note on how far back
+they reach. Where they went is not known.
 
 ### 2026-12-15 23:50  #FROM:/opt/homebrew/Library/Homebrew/utils/disclaim.rb, extend/os/mac/sandbox.rb, os/mac/xcode.rb (Homebrew 7.0.21, ada)
 
