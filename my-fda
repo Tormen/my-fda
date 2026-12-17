@@ -3486,7 +3486,8 @@ t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher() {
 # XprotectFramework.PluginService), Apple's XProtectRemediator* (macado
 # 2026-11-25 10:28:54), or an Apple system daemon/agent launched by a plist in
 # SYS_LAUNCHD_DIRS (macado 2026-12-02 22:46:49: UserEventAgent via sandboxd,
-# syspolicyd with empty target_id/target_pid) is Apple's own, not a job to
+# syspolicyd with empty target_id/target_pid; mobileassetd, its service '?'
+# from two failures in its second: task M) is Apple's own, not a job to
 # catch or build a launcher for; a shell (com.apple.sh) or a non-Apple tool
 # with empty target_id/target_pid stays unnamed.
 t_denied_a_no_answer_for_apples_own_says_so() {
@@ -3499,6 +3500,10 @@ t_denied_a_no_answer_for_apples_own_says_so() {
     '<plist version="1.0"><dict><key>Label</key><string>com.apple.security.syspolicy</string>' \
     '<key>Program</key><string>/usr/libexec/syspolicyd</string></dict></plist>' \
     > "$T_DIR/sys-launchd/com.apple.security.syspolicy.plist"
+  printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+    '<plist version="1.0"><dict><key>Label</key><string>com.apple.mobileassetd</string>' \
+    '<key>ProgramArguments</key><array><string>/usr/libexec/mobileassetd</string></array></dict></plist>' \
+    > "$T_DIR/sys-launchd/com.apple.mobileassetd.plist"
   printf '%s\n' \
     "2026-11-22 01:02:28.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] one instance of XPC forwardMessage error: Connection invalid. (service=kTCCServiceSystemPolicyDesktopFolder, requestor=com.apple.sandboxd, target_pid=75638, target_id=com.apple.CrashReporter, auid=0)" \
     "2026-11-22 01:02:28.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: GamePolicyAgent(75640) deny(1) file-read-data /Users/me/Desktop" \
@@ -3506,6 +3511,8 @@ t_denied_a_no_answer_for_apples_own_says_so() {
     "2026-11-25 10:28:54.201 E  kernel[0:2d10cb0] [com.apple.sandbox.reporting:violation] System Policy: XProtectRemediatorPirrit(88100) deny(1) file-read-metadata /Library/Caches/com.apple.amsengagementd.classicdatavault" \
     "2026-12-02 22:46:49.100 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicyAllFiles) failed: Error Domain=kTCCErrorDomain Code=2 \"missing 'auth_value' in reply message\" UserInfo={NSDescription=missing 'auth_value' in reply message}" \
     "2026-12-02 22:46:49.101 E  kernel[0:2d10cb0] [com.apple.sandbox.reporting:violation] System Policy: UserEventAgent(310) deny(1) file-read-data /private/var/db/installcoordinationd/Library/InstallCoordination" \
+    "2026-12-02 22:46:49.300 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicySysAdminFiles) failed: Error Domain=kTCCErrorDomain Code=2 \"missing 'auth_value' in reply message\" UserInfo={NSDescription=missing 'auth_value' in reply message}" \
+    "2026-12-02 22:46:49.301 E  kernel[0:2d10cb0] [com.apple.sandbox.reporting:violation] System Policy: mobileassetd(320) deny(1) file-read-data /private/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T/com.apple.mobileassetd/TemporaryItems" \
     "2026-12-02 22:46:50.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] one instance of XPC forwardMessage error: Connection invalid. (service=kTCCServiceSystemPolicyAllFiles, requestor=com.apple.sandboxd, target_pid=, target_id=, auid=0)" \
     "2026-12-02 22:46:50.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: syspolicyd(410) deny(1) file-write-create /System/Library/Caches/com.apple.kext.caches/KextIdentifiers.plist.gz" \
     "2026-12-02 22:46:52.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] one instance of XPC forwardMessage error: Connection invalid. (service=kTCCServiceSystemPolicyAllFiles, requestor=com.apple.sandboxd, target_pid=, target_id=, auid=0)" \
@@ -3514,13 +3521,14 @@ t_denied_a_no_answer_for_apples_own_says_so() {
     "2026-11-14 03:15:34.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: find(87100) deny(1) file-read-data /Users/2watch/Desktop" \
     > "$T_DIR/tccd.log"
   _o=$(cmd_denied 2>&1)
-  case "$(printf '%s\n' "$_o" | grep -E '^(GamePolicyAgent|XProtectRemediatorPirrit|UserEventAgent|syspolicyd) ')" in
+  case "$(printf '%s\n' "$_o" | grep -E '^(GamePolicyAgent|XProtectRemediatorPirrit|UserEventAgent|syspolicyd|mobileassetd) ')" in
     *"($US create)"*|*"denied --catch"*|*"from []"*) t_fail "wrong hint: '$_o'"; return ;;
   esac
+  case "$(printf '%s\n' "$_o" | grep '^mobileassetd ')" in "mobileassetd "*" ? "*" no answer[missing 'auth_value' in reply message]"*"from - "*"Apple's own"*) ;; *) t_fail "task M, mobileassetd: '$_o'"; return ;; esac
   case "$(printf '%s\n' "$_o" | grep '^find ')" in *"from com.apple.sh[87096]"*"denied --catch"*) ;; *) t_fail "shell dropped: '$_o'"; return ;; esac
   case "$(printf '%s\n' "$_o" | grep '^touch ')" in *"from -"*"denied --catch"*) ;; *) t_fail "empty target: '$_o'"; return ;; esac
   _n=$(printf '%s\n' "$_o" | awk "/Apple's own, no grant: macOS refuses it routinely/ { n++ } END { print n+0 }")
-  if [ "$_n" = "4" ]; then t_pass; else t_fail "Apple's own on $_n of 4 rows: '$_o'"; fi
+  if [ "$_n" = "5" ]; then t_pass; else t_fail "Apple's own on $_n of 5 rows: '$_o'"; fi
 }
 t_denied_reports_a_refusal_tccd_never_answered() {
   t_real_noanswer > "$T_DIR/tccd.log"
