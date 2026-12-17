@@ -222,9 +222,11 @@ GRANTS -- the "+" and "-" of System Settings > Full Disk Access
                 an app's executable (<app>.app/Contents/MacOS/<program>
                 under APP_DIRS or a user's ~/Applications) names that app;
                 macOS never asked about it, so the hint is add <app> (Full
-                Disk Access) or DENIED_IGNORE. Else,
-                when from is "-" or only a shell, nothing names the job:
-                the hint is denied --catch, never a launcher. When from or
+                Disk Access) or DENIED_IGNORE. When from is only a shell
+                whose pid still runs, started before the refusal, its
+                command line is the job: the hint is a launcher for it.
+                Else, when from is "-" or only a shell, nothing names the
+                job: the hint is denied --catch, never a launcher. When from or
                 the program is Apple's own (com.apple.* other than a shell,
                 XProtectRemediator*, or a daemon/agent under
                 SYS_LAUNCHD_DIRS), it says so as for an answered refusal. A kernel refusal
@@ -1720,8 +1722,26 @@ render_refusals() { # <grants FILE>
   cut -f 2 "$WORK/refused.in" | sort -u | while IFS= read -r _rc; do
     printf '%s\t%s\t%s\t%s\n' "$_rc" "$(grant_flag "$_rc")" "$(apple_daemon_flag "$_rc")" "$(app_flag "$_rc")"
   done > "$WORK/flags"
-  awk -F '\t' -v vrb="$VRB" -v us="$US" -v svc="$SERVICE" -v shells="$SHELLS" '
+  awk -F '\t' -v vrb="$VRB" -v us="$US" -v svc="$SERVICE" -v shells="$SHELLS" -v ps="$c_ps" '
     function short(x) { sub(/^kTCCService/, "", x); return x }
+    # the process r ("com.apple.dash[490]") while its pid still runs and
+    # started no later than t, the refusal (a later start is the pid used
+    # again): "pid 490, started 2026-12-17 22:56:30: /bin/dash /x/job", or ""
+    function alive(r, t,   p, cmd, l, f, m) {
+      if (r !~ /\[[0-9]+\]$/) return ""
+      p = r; sub(/.*\[/, "", p); sub(/\]$/, "", p)
+      l = ""; cmd = "LC_ALL=C " ps " -o lstart= -o args= -p " p " 2>/dev/null"
+      cmd | getline l; close(cmd)
+      # lstart is strftime %c: "Thu Dec 17 22:56:30 2026", a day below 10 padded with a space
+      sub(/^[ \t]+/, "", l)
+      if (split(l, f, /[ \t]+/) < 6 || f[4] !~ /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/ || f[5] !~ /^[0-9][0-9][0-9][0-9]$/) return ""
+      m = index("JanFebMarAprMayJunJulAugSepOctNovDec", f[2])
+      if (m == 0 || (m - 1) % 3 != 0 || f[3] !~ /^[0-9]+$/) return ""
+      m = sprintf("%s-%02d-%02d %s", f[5], (m + 2) / 3, f[3], f[4])
+      if (m > t) return ""             # both local "YYYY-MM-DD HH:MM:SS": they compare as strings
+      sub(/^([^ \t]+[ \t]+){5}/, "", l)
+      return "pid " p ", started " m ": " l
+    }
     # nothing names the job: no responsible process, or only a shell (SHELLS)
     # every script runs in -- com.apple.sh, sh[123], /bin/sh
     function unnamed(r,   s, i, n) {
@@ -1737,7 +1757,7 @@ render_refusals() { # <grants FILE>
     { k = $2 SUBSEP $3 SUBSEP $5 SUBSEP $8 SUBSEP $9 SUBSEP $10 SUBSEP $12 SUBSEP $13 SUBSEP $14 SUBSEP $17
       if (!(k in n)) { o[++rows] = k; first[k] = $1; last[k] = $1; cl[k] = $2; av[k] = $3; rs[k] = $5
                        sv[k] = $8; ar[k] = $9; tu[k] = $10; kind[k] = $12; pn[k] = $13 SUBSEP $14 SUBSEP $15 SUBSEP $16
-                       lo[k] = $17 }
+                       pt[k] = $1; lo[k] = $17 }
       n[k]++; uid[k] = $7; pid[k] = $6; idn[k] = $11
       # held answers come out of order: the dates, local "YYYY-MM-DD HH:MM:SS", compare as strings
       if ($1 < first[k]) first[k] = $1
@@ -1757,6 +1777,8 @@ render_refusals() { # <grants FILE>
         }
         else if (kind[k] == "noanswer") {    # the kernel refused, tccd gave no answer
           split(pn[k], q, SUBSEP)
+          # only a shell named: while that shell still runs, its command line is the job (pt: when q[4] was named)
+          lv = unnamed(q[4]) ? alive(q[4], pt[k]) : ""
           note = q[1] " " q[2] " -> " (q[3] == "none seen" \
             ? "no tccd answer in the log: catch the next one (" us " denied --catch)" \
             : q[4] ~ /(^|\/)my-fda-[^\/]*(\[[0-9]+\])?$/ \
@@ -1765,6 +1787,8 @@ render_refusals() { # <grants FILE>
             ? apple_note \
             : app[c] != "" \
             ? "tccd could not answer, so macOS never asked about this app (" app[c] "): Full Disk Access grants it (" us " add " (index(app[c], ", ") ? "<one of them>" : app[c]) " -- every protected file), or leave it refused for good: add " c " to DENIED_IGNORE in my-fda.conf (a rollout step)" \
+            : lv != "" \
+            ? "tccd could not answer, and the shell it was asked about still runs (" lv "): that is the job -- a launcher with Full Disk Access for it is answered by the system tccd itself (" us " create)" \
             : unnamed(q[4]) \
             ? "tccd could not answer, and nothing names the job behind it: find it first (" us " denied --catch)" \
             : "tccd could not answer; a launcher with Full Disk Access is answered by the system tccd itself (" us " create)")
@@ -2625,7 +2649,7 @@ t_world() {
   export T_DIR
   c_mdfind="$T_STUBS/mdfind"; c_open="$T_STUBS/open"; c_launchctl="$T_STUBS/launchctl"
   c_tccutil="$T_STUBS/tccutil"; c_pbcopy="$T_STUBS/pbcopy"; c_osascript="$T_STUBS/osascript"
-  c_log="$T_STUBS/log"; c_ps=/bin/ps; c_lsof=/usr/sbin/lsof; c_id="$T_STUBS/id"; c_date=/bin/date; c_find=/usr/bin/find; SITE_CONF="$T_DIR/site.conf"; DENIED_IGNORE=""; DENIED_LAST_DEFAULT="1d"; CATCH=0; SERVICE_SEL=""; SINCE_ARG=""; UNTIL_ARG=""
+  c_log="$T_STUBS/log"; c_ps="$T_STUBS/ps"; c_lsof=/usr/sbin/lsof; c_id="$T_STUBS/id"; c_date=/bin/date; c_find=/usr/bin/find; SITE_CONF="$T_DIR/site.conf"; DENIED_IGNORE=""; DENIED_LAST_DEFAULT="1d"; CATCH=0; SERVICE_SEL=""; SINCE_ARG=""; UNTIL_ARG=""
   eval "$(default_config | grep '^DENIED_SERVICES=')"   # the shipped services, from their one owner
   MDM_OVERRIDES="$T_DIR/MDMOverrides.plist"
   SYS_LAUNCHD_DIRS="$T_DIR/sys-launchd"; APP_DIRS="$T_DIR/apps"
@@ -2670,6 +2694,8 @@ t_stubs() { # <DIR>
     printf '%s\n' '#!/bin/sh' 'echo "$*" >> "$T_DIR/stub/log.log"' 'cat "$T_DIR/tccd.log" 2>/dev/null' 'exit 0' > "$1/log"
     # id names every user tester
     printf '%s\n' '#!/bin/sh' 'echo tester' > "$1/id"
+    # ps knows no process, as for a pid gone: a test's made-up pid never meets a real one
+    printf '%s\n' '#!/bin/sh' 'exit 1' > "$1/ps"
   } || exit 1
   chmod 755 "$1"/*
 }
@@ -3589,6 +3615,41 @@ t_denied_a_no_answer_for_an_app_names_it() {
   case "$(printf '%s\n' "$_o" | grep '^MineTool ')" in *"never asked about this app ($USERS_DIR/admin/Applications/Tools/Mine.app): Full Disk Access grants it ($US add $USERS_DIR/admin/Applications/Tools/Mine.app -- every"*) ;; *) t_fail "a user's Applications: '$_o'"; return ;; esac
   case "$(printf '%s\n' "$_o" | grep '^find ')" in *"nothing names the job behind it"*"denied --catch"*) ;; *) t_fail "no app: '$_o'"; return ;; esac
   case "$_o" in *"($US create)"*) t_fail "asks for a launcher: '$_o'" ;; *) t_pass ;; esac
+}
+# A check tccd could not answer whose responsible process is only a shell
+# names that shell's command line while its pid still runs and started no
+# later than the refusal: that is the job, and the hint is its launcher (task
+# U, ada 2026-12-17 22:57:45: via dash from com.apple.dash[490], file-read-data
+# on a repository, pid 490 started 22:56:30 -- the boot job; paths made
+# neutral). A day below 10 comes padded from ps; a pid started after the
+# refusal is that pid used again, and the hint stays denied --catch.
+t_denied_a_no_answer_from_a_running_shell_names_its_job() {
+  printf '%s\n' '#!/bin/sh' 'case "$*" in' \
+    '  "-o lstart= -o args= -p 490") echo "Thu Dec 17 22:56:30 2026 /bin/dash /usr/local/sbin/my-init" ;;' \
+    '  "-o lstart= -o args= -p 491") echo "Mon Dec  7 09:00:00 2026 /bin/sh /usr/local/libexec/nightly" ;;' \
+    '  "-o lstart= -o args= -p 492") echo "Thu Dec 17 23:10:02 2026 /bin/sh /usr/local/libexec/other" ;;' \
+    '  *) exit 1 ;; esac' > "$T_DIR/ps-shells"
+  chmod 755 "$T_DIR/ps-shells"
+  _ci="one instance of XPC forwardMessage error: Connection invalid."
+  printf '%s\n' \
+    "2026-12-17 22:57:45.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] $_ci (service=kTCCServiceSystemPolicyAllFiles, requestor=com.apple.sandboxd, target_pid=490, target_id=com.apple.dash, auid=0)" \
+    "2026-12-17 22:57:45.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: dash(5120) deny(1) file-read-data /Volumes/data/gits/global.git" \
+    "2026-12-17 22:58:00.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] $_ci (service=kTCCServiceSystemPolicyAllFiles, requestor=com.apple.sandboxd, target_pid=491, target_id=com.apple.sh, auid=0)" \
+    "2026-12-17 22:58:00.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: find(5200) deny(1) file-read-data /Volumes/data/backup" \
+    "2026-12-17 22:59:00.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] $_ci (service=kTCCServiceSystemPolicyAllFiles, requestor=com.apple.sandboxd, target_pid=492, target_id=com.apple.sh, auid=0)" \
+    "2026-12-17 22:59:00.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: find(5300) deny(1) file-read-data /Volumes/data/other" \
+    > "$T_DIR/tccd.log"
+  _o=$( (c_ps="$T_DIR/ps-shells"; SHELLS="/bin/sh /bin/dash"; cmd_denied) 2>&1)   # dash, as the shipped SHELLS
+  case "$(printf '%s\n' "$_o" | grep '^dash ')" in
+    "dash "*"no answer[Connection invalid]"*"via dash"*"from com.apple.dash[490]  file-read-data /Volumes/data/gits/global.git -> tccd could not answer, and the shell it was asked about still runs (pid 490, started 2026-12-17 22:56:30: /bin/dash /usr/local/sbin/my-init): that is the job -- a launcher with Full Disk Access for it is answered by the system tccd itself ($US create)") ;;
+    *) t_fail "task U, the boot job: '$_o'"; return ;;
+  esac
+  case "$(printf '%s\n' "$_o" | grep '^find .*/backup')" in *"(pid 491, started 2026-12-07 09:00:00: /bin/sh /usr/local/libexec/nightly)"*"($US create)") ;; *) t_fail "a padded day: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^find .*/other')" in
+    *"/usr/local/libexec/other"*|*"($US create)"*) t_fail "a pid used again named as the job: '$_o'"; return ;;
+    *"from com.apple.sh[492]"*"nothing names the job behind it: find it first ($US denied --catch)") t_pass ;;
+    *) t_fail "a pid used again: '$_o'" ;;
+  esac
 }
 t_denied_reports_a_refusal_tccd_never_answered() {
   t_real_noanswer > "$T_DIR/tccd.log"
@@ -4656,7 +4717,7 @@ run_list() {
     t_list_points_a_refused_tool_at_its_job_not_at_remove \
     t_denied_a_probe_a_narrower_grant_allowed_is_no_refusal t_denied_a_probe_needs_the_very_next_allowed_request_of_that_process t_denied_a_probe_the_user_was_asked_about_is_no_refusal t_denied_an_answer_without_its_request_says_so t_denied_a_subject_without_its_request_says_so t_denied_an_attributed_answer_without_its_request_is_not_listed \
     t_denied_selects_the_services t_denied_takes_a_program_by_name_or_path t_denied_reports_without_the_grants \
-    t_denied_reports_a_refusal_tccd_never_answered t_denied_a_no_answer_from_a_launcher_asks_for_no_launcher t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher t_denied_a_no_answer_for_apples_own_says_so t_denied_a_no_answer_for_an_app_names_it t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second \
+    t_denied_reports_a_refusal_tccd_never_answered t_denied_a_no_answer_from_a_launcher_asks_for_no_launcher t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher t_denied_a_no_answer_for_apples_own_says_so t_denied_a_no_answer_for_an_app_names_it t_denied_a_no_answer_from_a_running_shell_names_its_job t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second \
     t_denied_service_part_leaves_out_an_unknown_service t_denied_since_reads_from_a_local_time t_denied_until_ends_a_since_window \
     t_denied_counts_kernel_refusals_with_no_privacy_check t_denied_tells_an_app_from_a_job t_denied_ignore_leaves_out_the_programs_named t_denied_leaves_homebrews_sandbox_out \
     t_denied_streams_without_spooling_log t_startup_cleans_stale_work_and_keeps_live \

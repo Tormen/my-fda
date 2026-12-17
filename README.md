@@ -170,6 +170,10 @@ selection goes through the pipe `list` is made for:
   about that app, so no Files and Folders switch exists for it: the hint is
   `my-fda add <app>` (Full Disk Access, every protected file) or
   `DENIED_IGNORE`.
+  When `from` is only a shell whose pid still runs and started no later than
+  the refusal (`ps`'s `lstart`; a later start is the pid used again), its
+  command line is the job -- `(pid 490, started 2026-12-17 22:56:30: /bin/dash
+  /usr/local/sbin/my-init)` -- and the hint is a launcher for it.
   Else, when `from` is `-` or only a shell (`com.apple.sh`: every
   script runs in one), nothing names the job, and the hint is `denied --catch`,
   never a launcher -- a launcher for the shell would be a grant to every script.
