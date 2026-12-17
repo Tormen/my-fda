@@ -220,8 +220,9 @@ GRANTS -- the "+" and "-" of System Settings > Full Disk Access
                 refusal: no answer[why], the operation and the path, and
                 from: the program tccd was asked about. A program that is
                 an app's executable (<app>.app/Contents/MacOS/<program>
-                under APP_DIRS or a user's ~/Applications) names that app:
-                the hint is the pane, as for an answered refusal. Else,
+                under APP_DIRS or a user's ~/Applications) names that app;
+                macOS never asked about it, so the hint is add <app> (Full
+                Disk Access) or DENIED_IGNORE. Else,
                 when from is "-" or only a shell, nothing names the job:
                 the hint is denied --catch, never a launcher. When from or
                 the program is Apple's own (com.apple.* other than a shell,
@@ -1690,15 +1691,16 @@ _EOF
 
 # The apps whose executable bare process name <NAME> is
 # (<app>.app/Contents/MacOS/<NAME> in APP_DIRS or a user's ~/Applications,
-# or one folder below): "DbSchema.app", ", " between several -- one name
-# may be the stub of many apps (JavaApplicationStub). Nothing for a path or "?".
+# or one folder below): "/Applications/DbSchema.app", ", " between several --
+# one name may be the stub of many apps (JavaApplicationStub). Nothing for a
+# path or "?".
 app_flag() { # <NAME>
   case "$1" in ""|"?"|*/*) return 0 ;; esac
   _af=""
   for _ad in $APP_DIRS "$USERS_DIR"/*/Applications; do
     for _ap in "$_ad"/*.app/Contents/MacOS/"$1" "$_ad"/*/*.app/Contents/MacOS/"$1"; do
       [ -f "$_ap" ] || continue
-      _ap=${_ap%/Contents/MacOS/*}; _ap=${_ap##*/}
+      _ap=${_ap%/Contents/MacOS/*}
       case ", $_af, " in *", $_ap, "*) ;; *) _af="${_af:+$_af, }$_ap" ;; esac
     done
   done
@@ -1728,11 +1730,6 @@ render_refusals() { # <grants FILE>
       n = split(shells, s, " ")
       for (i = 1; i <= n; i++) { sub(/^.*\//, "", s[i]); if (r == s[i]) return 1 }
       return 0
-    }
-    # an app the user runs: the pane grants it -- App Management for
-    # AppBundles, Files and Folders else -- or DENIED_IGNORE leaves out <ig>
-    function appnote(who, s, ig) {
-      return "allow it there (System Settings > Privacy & Security > " (s == "kTCCServiceSystemPolicyAppBundles" ? "App Management" : "Files and Folders") ", " who "), or leave it refused for good: add " ig " to DENIED_IGNORE in my-fda.conf (a rollout step)"
     }
     FILENAME == ARGV[1] { g[$3] = $4; gd[$3] = $6; next }
     FILENAME == ARGV[2] { fl[$1] = $2; ap[$1] = $3; app[$1] = $4; next }
@@ -1767,7 +1764,7 @@ render_refusals() { # <grants FILE>
             : ap[c] || (q[4] ~ /^com\.apple\./ && !unnamed(q[4])) \
             ? apple_note \
             : app[c] != "" \
-            ? "tccd could not answer; an app (" app[c] "): " appnote(app[c], sv[k], c) \
+            ? "tccd could not answer, so macOS never asked about this app (" app[c] "): Full Disk Access grants it (" us " add " (index(app[c], ", ") ? "<one of them>" : app[c]) " -- every protected file), or leave it refused for good: add " c " to DENIED_IGNORE in my-fda.conf (a rollout step)" \
             : unnamed(q[4]) \
             ? "tccd could not answer, and nothing names the job behind it: find it first (" us " denied --catch)" \
             : "tccd could not answer; a launcher with Full Disk Access is answered by the system tccd itself (" us " create)")
@@ -1786,8 +1783,10 @@ render_refusals() { # <grants FILE>
           note = "not a file protection: System Settings > Privacy & Security > " short(sv[k])
         else if (c ~ /^com\.apple\./ || c ~ /^\/(System|bin|sbin|usr\/bin|usr\/sbin|usr\/libexec|Library\/Apple)\//)
           note = apple_note
-        # an app the user runs (a bundle id, not the program path of a job)
-        else if (sv[k] != svc && c !~ /^\//) note = "an app: " appnote(c, sv[k], c)
+        # an app the user runs (a bundle id, not the program path of a job): the
+        # pane grants it -- App Management for AppBundles, Files and Folders else
+        else if (sv[k] != svc && c !~ /^\//)
+          note = "an app: allow it there (System Settings > Privacy & Security > " (sv[k] == "kTCCServiceSystemPolicyAppBundles" ? "App Management" : "Files and Folders") ", " c "), or leave it refused for good: add " c " to DENIED_IGNORE in my-fda.conf (a rollout step)"
         else if (sv[k] != svc) note = "no grant here -> give its job a launcher with Full Disk Access (" us " create)"
         # both dates are local "YYYY-MM-DD HH:MM:SS": they compare as strings
         else if (g[c] == "allowed[2]" && gd[c] > last[k]) note = "granted " gd[c] ", after the last refusal -- nothing to do"
@@ -3584,10 +3583,10 @@ t_denied_a_no_answer_for_an_app_names_it() {
     > "$T_DIR/tccd.log"
   _o=$(cmd_denied 2>&1)
   case "$(printf '%s\n' "$_o" | grep '^JavaApplicationStub ')" in
-    "JavaApplicationStub "*" ? "*" no answer[missing 'auth_value' in reply message]"*"from - "*"file-write-unlink /Users/admin/Desktop/DbSchema -> tccd could not answer; an app (DbSchema.app, Other.app): allow it there (System Settings > Privacy & Security > Files and Folders, DbSchema.app, Other.app), or leave it refused for good: add JavaApplicationStub to DENIED_IGNORE in my-fda.conf (a rollout step)") ;;
+    "JavaApplicationStub "*" ? "*" no answer[missing 'auth_value' in reply message]"*"from - "*"file-write-unlink /Users/admin/Desktop/DbSchema -> tccd could not answer, so macOS never asked about this app ($T_DIR/apps/DbSchema.app, $T_DIR/apps/Vendor/Other.app): Full Disk Access grants it ($US add <one of them> -- every protected file), or leave it refused for good: add JavaApplicationStub to DENIED_IGNORE in my-fda.conf (a rollout step)") ;;
     *) t_fail "task J, JavaApplicationStub: '$_o'"; return ;;
   esac
-  case "$(printf '%s\n' "$_o" | grep '^MineTool ')" in *"tccd could not answer; an app (Mine.app): allow it there"*) ;; *) t_fail "a user's Applications: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^MineTool ')" in *"never asked about this app ($USERS_DIR/admin/Applications/Tools/Mine.app): Full Disk Access grants it ($US add $USERS_DIR/admin/Applications/Tools/Mine.app -- every"*) ;; *) t_fail "a user's Applications: '$_o'"; return ;; esac
   case "$(printf '%s\n' "$_o" | grep '^find ')" in *"nothing names the job behind it"*"denied --catch"*) ;; *) t_fail "no app: '$_o'"; return ;; esac
   case "$_o" in *"($US create)"*) t_fail "asks for a launcher: '$_o'" ;; *) t_pass ;; esac
 }
