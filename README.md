@@ -54,6 +54,11 @@ grant.
 - It spawns the target and waits, so the process holding the grant lives for
   the whole run; it passes on all arguments and SIGTERM/SIGINT/SIGHUP, and
   exits with the target's status.
+- A job whose command runs inside a wrapper -- `my-load run ... -- <command>`,
+  say -- keeps the launcher as the job's program and puts the wrapper after
+  it: as the launcher's target, or started by the target. Started by launchd
+  first, the wrapper is the responsible program, and its command runs
+  without the launcher's grant.
 - The target is compiled in (`MY-FDA-TARGET=<path>`), never taken from the
   command line; `status` reads it back out of the binary.
 - So is the source it was built from (`MY-FDA-SOURCE=<id>`, the first 12 hex
