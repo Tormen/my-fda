@@ -218,10 +218,13 @@ GRANTS -- the "+" and "-" of System Settings > Full Disk Access
                 is counted, -V shows it. A check tccd could not answer (it
                 could not reach the tccd it forwards to) is the kernel's
                 refusal: no answer[why], the operation and the path, and
-                from: the program tccd was asked about. When that is "-" or
-                only a shell, nothing names the job: the hint is denied
-                --catch, never a launcher. When that or the program is
-                Apple's own (com.apple.* other than a shell,
+                from: the program tccd was asked about. A program that is
+                an app's executable (<app>.app/Contents/MacOS/<program>
+                under APP_DIRS or a user's ~/Applications) names that app:
+                the hint is the pane, as for an answered refusal. Else,
+                when from is "-" or only a shell, nothing names the job:
+                the hint is denied --catch, never a launcher. When from or
+                the program is Apple's own (com.apple.* other than a shell,
                 XProtectRemediator*, or a daemon/agent under
                 SYS_LAUNCHD_DIRS), it says so as for an answered refusal. A kernel refusal
                 with no tccd or sandboxd failure is another macOS
@@ -461,11 +464,16 @@ MDM_OVERRIDES="/Library/Application Support/com.apple.TCC/MDMOverrides.plist"
 # Apple's own system daemon and agent plists: a noanswer kernel process name
 # launched by one of these (and not a shell or general tool) is Apple's own.
 SYS_LAUNCHD_DIRS="/System/Library/LaunchDaemons /System/Library/LaunchAgents /Library/Apple/System/Library/LaunchDaemons /Library/Apple/System/Library/LaunchAgents"
+
+# Where apps are installed (each user's ~/Applications too, and one folder
+# below each): a refused kernel process name that is an app's executable
+# (<app>.app/Contents/MacOS/<name>) names that app.
+APP_DIRS="/Applications"
 _EOF
 }
 
 CONFIG_KEYS="TCC_DB USERS_DIR BACKUP_DIR HELPER_DIR LAUNCHD_DIR LAUNCHD_AGENT_DIR FDA_PANE_URL BREW_CELLARS SHELLS BREW_TREES GENERAL_TOOLS
-  c_sqlite3 c_md5 c_mdfind c_open c_killall c_launchctl c_plutil c_cc c_xcode_select c_tccutil c_osascript c_codesign c_csreq MDM_OVERRIDES SYS_LAUNCHD_DIRS c_log c_ps c_lsof DENIED_LAST_DEFAULT c_pbcopy c_dscl c_id DENIED_SERVICES c_date c_git c_find"
+  c_sqlite3 c_md5 c_mdfind c_open c_killall c_launchctl c_plutil c_cc c_xcode_select c_tccutil c_osascript c_codesign c_csreq MDM_OVERRIDES SYS_LAUNCHD_DIRS APP_DIRS c_log c_ps c_lsof DENIED_LAST_DEFAULT c_pbcopy c_dscl c_id DENIED_SERVICES c_date c_git c_find"
 
 # sh: 0 not there, 1 there ([ -r ] it: unreadable is the error), 2 cannot tell
 # Judged by the system's own answer, never by mode bits: macOS can refuse a
@@ -1680,6 +1688,23 @@ _EOF
   done
 }
 
+# The apps whose executable bare process name <NAME> is
+# (<app>.app/Contents/MacOS/<NAME> in APP_DIRS or a user's ~/Applications,
+# or one folder below): "DbSchema.app", ", " between several -- one name
+# may be the stub of many apps (JavaApplicationStub). Nothing for a path or "?".
+app_flag() { # <NAME>
+  case "$1" in ""|"?"|*/*) return 0 ;; esac
+  _af=""
+  for _ad in $APP_DIRS "$USERS_DIR"/*/Applications; do
+    for _ap in "$_ad"/*.app/Contents/MacOS/"$1" "$_ad"/*/*.app/Contents/MacOS/"$1"; do
+      [ -f "$_ap" ] || continue
+      _ap=${_ap%/Contents/MacOS/*}; _ap=${_ap##*/}
+      case ", $_af, " in *", $_ap, "*) ;; *) _af="${_af:+$_af, }$_ap" ;; esac
+    done
+  done
+  printf '%s\n' "$_af"
+}
+
 # The checks of refusals on stdin, the grants in <FILE> -> one line per
 # client, service, answer, tccd and responsible process: the client first,
 # the service, the answer raw, the tccd, how often, when last (-V: first),
@@ -1691,7 +1716,7 @@ _EOF
 render_refusals() { # <grants FILE>
   cat > "$WORK/refused.in"
   cut -f 2 "$WORK/refused.in" | sort -u | while IFS= read -r _rc; do
-    printf '%s\t%s\t%s\n' "$_rc" "$(grant_flag "$_rc")" "$(apple_daemon_flag "$_rc")"
+    printf '%s\t%s\t%s\t%s\n' "$_rc" "$(grant_flag "$_rc")" "$(apple_daemon_flag "$_rc")" "$(app_flag "$_rc")"
   done > "$WORK/flags"
   awk -F '\t' -v vrb="$VRB" -v us="$US" -v svc="$SERVICE" -v shells="$SHELLS" '
     function short(x) { sub(/^kTCCService/, "", x); return x }
@@ -1704,8 +1729,13 @@ render_refusals() { # <grants FILE>
       for (i = 1; i <= n; i++) { sub(/^.*\//, "", s[i]); if (r == s[i]) return 1 }
       return 0
     }
+    # an app the user runs: the pane grants it -- App Management for
+    # AppBundles, Files and Folders else -- or DENIED_IGNORE leaves out <ig>
+    function appnote(who, s, ig) {
+      return "allow it there (System Settings > Privacy & Security > " (s == "kTCCServiceSystemPolicyAppBundles" ? "App Management" : "Files and Folders") ", " who "), or leave it refused for good: add " ig " to DENIED_IGNORE in my-fda.conf (a rollout step)"
+    }
     FILENAME == ARGV[1] { g[$3] = $4; gd[$3] = $6; next }
-    FILENAME == ARGV[2] { fl[$1] = $2; ap[$1] = $3; next }
+    FILENAME == ARGV[2] { fl[$1] = $2; ap[$1] = $3; app[$1] = $4; next }
     ($12 == "probe" || $12 == "unpaired" || ($12 == "refused" && $8 == "") || $17 != "0") && vrb != "1" { next }
     { k = $2 SUBSEP $3 SUBSEP $5 SUBSEP $8 SUBSEP $9 SUBSEP $10 SUBSEP $12 SUBSEP $13 SUBSEP $14 SUBSEP $17
       if (!(k in n)) { o[++rows] = k; first[k] = $1; last[k] = $1; cl[k] = $2; av[k] = $3; rs[k] = $5
@@ -1734,10 +1764,12 @@ render_refusals() { # <grants FILE>
             ? "no tccd answer in the log: catch the next one (" us " denied --catch)" \
             : q[4] ~ /(^|\/)my-fda-[^\/]*(\[[0-9]+\])?$/ \
             ? "tccd could not answer, and it runs from what is already a my-fda launcher: no grant to add -- act only if what ran it failed" \
-            : unnamed(q[4]) \
-            ? (ap[c] ? apple_note : "tccd could not answer, and nothing names the job behind it: find it first (" us " denied --catch)") \
-            : q[4] ~ /^com\.apple\./ || ap[c] \
+            : ap[c] || (q[4] ~ /^com\.apple\./ && !unnamed(q[4])) \
             ? apple_note \
+            : app[c] != "" \
+            ? "tccd could not answer; an app (" app[c] "): " appnote(app[c], sv[k], c) \
+            : unnamed(q[4]) \
+            ? "tccd could not answer, and nothing names the job behind it: find it first (" us " denied --catch)" \
             : "tccd could not answer; a launcher with Full Disk Access is answered by the system tccd itself (" us " create)")
         }
         else if (sv[k] == "") {              # tccd answered, and its request is not in the log
@@ -1754,10 +1786,8 @@ render_refusals() { # <grants FILE>
           note = "not a file protection: System Settings > Privacy & Security > " short(sv[k])
         else if (c ~ /^com\.apple\./ || c ~ /^\/(System|bin|sbin|usr\/bin|usr\/sbin|usr\/libexec|Library\/Apple)\//)
           note = apple_note
-        # an app the user runs (a bundle id, not the program path of a job): the
-        # pane grants it -- App Management for AppBundles, Files and Folders else
-        else if (sv[k] != svc && c !~ /^\//)
-          note = "an app: allow it there (System Settings > Privacy & Security > " (sv[k] == "kTCCServiceSystemPolicyAppBundles" ? "App Management" : "Files and Folders") ", " c "), or leave it refused for good: add " c " to DENIED_IGNORE in my-fda.conf (a rollout step)"
+        # an app the user runs (a bundle id, not the program path of a job)
+        else if (sv[k] != svc && c !~ /^\//) note = "an app: " appnote(c, sv[k], c)
         else if (sv[k] != svc) note = "no grant here -> give its job a launcher with Full Disk Access (" us " create)"
         # both dates are local "YYYY-MM-DD HH:MM:SS": they compare as strings
         else if (g[c] == "allowed[2]" && gd[c] > last[k]) note = "granted " gd[c] ", after the last refusal -- nothing to do"
@@ -2599,7 +2629,7 @@ t_world() {
   c_log="$T_STUBS/log"; c_ps=/bin/ps; c_lsof=/usr/sbin/lsof; c_id="$T_STUBS/id"; c_date=/bin/date; c_find=/usr/bin/find; SITE_CONF="$T_DIR/site.conf"; DENIED_IGNORE=""; DENIED_LAST_DEFAULT="1d"; CATCH=0; SERVICE_SEL=""; SINCE_ARG=""; UNTIL_ARG=""
   eval "$(default_config | grep '^DENIED_SERVICES=')"   # the shipped services, from their one owner
   MDM_OVERRIDES="$T_DIR/MDMOverrides.plist"
-  SYS_LAUNCHD_DIRS="$T_DIR/sys-launchd"
+  SYS_LAUNCHD_DIRS="$T_DIR/sys-launchd"; APP_DIRS="$T_DIR/apps"
   "$c_sqlite3" "$TCC_DB" "create table access (service text, client text, client_type integer, auth_value integer, last_modified integer, indirect_object_identifier text default 'UNUSED', primary key (service, client, client_type, indirect_object_identifier));"
   # shellcheck disable=SC2329  # called through need_root
   is_root() { true; }
@@ -3529,6 +3559,37 @@ t_denied_a_no_answer_for_apples_own_says_so() {
   case "$(printf '%s\n' "$_o" | grep '^touch ')" in *"from -"*"denied --catch"*) ;; *) t_fail "empty target: '$_o'"; return ;; esac
   _n=$(printf '%s\n' "$_o" | awk "/Apple's own, no grant: macOS refuses it routinely/ { n++ } END { print n+0 }")
   if [ "$_n" = "5" ]; then t_pass; else t_fail "Apple's own on $_n of 5 rows: '$_o'"; fi
+}
+# A check tccd could not answer whose program is an app's executable names the
+# app, and the hint is the pane -- never "nothing names the job" (task J, macado
+# 2026-12-17 18:31:19: JavaApplicationStub, DbSchema.app's, file-write-unlink
+# /Users/admin/Desktop/DbSchema, missing 'auth_value', service '?', from -). One
+# stub carried by two apps names both; an app in a user's ~/Applications, one
+# folder below, is found too; a program no app carries stays unnamed.
+t_denied_a_no_answer_for_an_app_names_it() {
+  mkdir -p "$T_DIR/apps/DbSchema.app/Contents/MacOS" "$T_DIR/apps/Vendor/Other.app/Contents/MacOS" \
+    "$USERS_DIR/admin/Applications/Tools/Mine.app/Contents/MacOS"
+  : > "$T_DIR/apps/DbSchema.app/Contents/MacOS/JavaApplicationStub"
+  : > "$T_DIR/apps/Vendor/Other.app/Contents/MacOS/JavaApplicationStub"
+  : > "$USERS_DIR/admin/Applications/Tools/Mine.app/Contents/MacOS/MineTool"
+  _sb="failed: Error Domain=kTCCErrorDomain Code=2 \"missing 'auth_value' in reply message\" UserInfo={NSDescription=missing 'auth_value' in reply message}"
+  printf '%s\n' \
+    "2026-12-17 18:31:19.100 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicyAllFiles) $_sb" \
+    "2026-12-17 18:31:19.200 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicyDesktopFolder) $_sb" \
+    "2026-12-17 18:31:19.201 E  kernel[0:2d10cb0] [com.apple.sandbox.reporting:violation] System Policy: JavaApplicationStub(4321) deny(1) file-write-unlink /Users/admin/Desktop/DbSchema" \
+    "2026-12-17 18:40:00.100 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicyDesktopFolder) $_sb" \
+    "2026-12-17 18:40:00.101 E  kernel[0:2d10cb0] [com.apple.sandbox.reporting:violation] System Policy: MineTool(4400) deny(1) file-read-data /Users/admin/Desktop" \
+    "2026-12-17 18:50:00.100 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicyDesktopFolder) $_sb" \
+    "2026-12-17 18:50:00.101 E  kernel[0:2d10cb0] [com.apple.sandbox.reporting:violation] System Policy: find(4500) deny(1) file-read-data /Users/admin/Desktop" \
+    > "$T_DIR/tccd.log"
+  _o=$(cmd_denied 2>&1)
+  case "$(printf '%s\n' "$_o" | grep '^JavaApplicationStub ')" in
+    "JavaApplicationStub "*" ? "*" no answer[missing 'auth_value' in reply message]"*"from - "*"file-write-unlink /Users/admin/Desktop/DbSchema -> tccd could not answer; an app (DbSchema.app, Other.app): allow it there (System Settings > Privacy & Security > Files and Folders, DbSchema.app, Other.app), or leave it refused for good: add JavaApplicationStub to DENIED_IGNORE in my-fda.conf (a rollout step)") ;;
+    *) t_fail "task J, JavaApplicationStub: '$_o'"; return ;;
+  esac
+  case "$(printf '%s\n' "$_o" | grep '^MineTool ')" in *"tccd could not answer; an app (Mine.app): allow it there"*) ;; *) t_fail "a user's Applications: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^find ')" in *"nothing names the job behind it"*"denied --catch"*) ;; *) t_fail "no app: '$_o'"; return ;; esac
+  case "$_o" in *"($US create)"*) t_fail "asks for a launcher: '$_o'" ;; *) t_pass ;; esac
 }
 t_denied_reports_a_refusal_tccd_never_answered() {
   t_real_noanswer > "$T_DIR/tccd.log"
@@ -4596,7 +4657,7 @@ run_list() {
     t_list_points_a_refused_tool_at_its_job_not_at_remove \
     t_denied_a_probe_a_narrower_grant_allowed_is_no_refusal t_denied_a_probe_needs_the_very_next_allowed_request_of_that_process t_denied_a_probe_the_user_was_asked_about_is_no_refusal t_denied_an_answer_without_its_request_says_so t_denied_a_subject_without_its_request_says_so t_denied_an_attributed_answer_without_its_request_is_not_listed \
     t_denied_selects_the_services t_denied_takes_a_program_by_name_or_path t_denied_reports_without_the_grants \
-    t_denied_reports_a_refusal_tccd_never_answered t_denied_a_no_answer_from_a_launcher_asks_for_no_launcher t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher t_denied_a_no_answer_for_apples_own_says_so t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second \
+    t_denied_reports_a_refusal_tccd_never_answered t_denied_a_no_answer_from_a_launcher_asks_for_no_launcher t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher t_denied_a_no_answer_for_apples_own_says_so t_denied_a_no_answer_for_an_app_names_it t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second \
     t_denied_service_part_leaves_out_an_unknown_service t_denied_since_reads_from_a_local_time t_denied_until_ends_a_since_window \
     t_denied_counts_kernel_refusals_with_no_privacy_check t_denied_tells_an_app_from_a_job t_denied_ignore_leaves_out_the_programs_named t_denied_leaves_homebrews_sandbox_out \
     t_denied_streams_without_spooling_log t_startup_cleans_stale_work_and_keeps_live \

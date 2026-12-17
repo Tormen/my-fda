@@ -163,7 +163,12 @@ selection goes through the pipe `list` is made for:
       touch  SystemPolicySysAdminFiles  no answer[Connection invalid]  tccd system[0]  1x  last ...  via touch  from python3[18476]  file-write-create /private/etc/x -> ...
 
   With two failures of different services in that second, the service is
-  `?` -- never a guess. When `from` is `-` or only a shell (`com.apple.sh`: every
+  `?` -- never a guess. A program that is an app's executable
+  (`<app>.app/Contents/MacOS/<program>` under `APP_DIRS`, a user's
+  `~/Applications`, or one folder below) names that app -- a stub such as
+  `JavaApplicationStub` names every app that carries it -- and the hint is the
+  pane, as for an answered refusal.
+  Else, when `from` is `-` or only a shell (`com.apple.sh`: every
   script runs in one), nothing names the job, and the hint is `denied --catch`,
   never a launcher -- a launcher for the shell would be a grant to every script.
   When `from` or the program is Apple's own (`com.apple.*` other than a
