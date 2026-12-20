@@ -220,7 +220,9 @@ GRANTS -- the "+" and "-" of System Settings > Full Disk Access
                 refusal: no answer[why], the operation and the path, and
                 from: the program tccd was asked about. A program that is
                 an app's executable (<app>.app/Contents/MacOS/<program>
-                under APP_DIRS or a user's ~/Applications) names that app;
+                under APP_DIRS or a user's ~/Applications), or of 32
+                characters (the kernel's cut) that begins an app's bundle
+                id, names that app;
                 macOS never asked about it, so the hint is add <app> (Full
                 Disk Access) or DENIED_IGNORE. When from is only a shell
                 whose pid still runs, started before the refusal, its
@@ -1691,22 +1693,31 @@ _EOF
   done
 }
 
-# The apps whose executable bare process name <NAME> is
-# (<app>.app/Contents/MacOS/<NAME> in APP_DIRS or a user's ~/Applications,
-# or one folder below): "/Applications/DbSchema.app", ", " between several --
-# one name may be the stub of many apps (JavaApplicationStub). Nothing for a
-# path or "?".
+# The apps (in APP_DIRS or a user's ~/Applications, or one folder below)
+# that bare process name <NAME> stands for: their executable
+# (<app>.app/Contents/MacOS/<NAME>), or, for a name of 32 characters -- the
+# kernel cuts a process name there -- their bundle id it begins
+# (com.daisydiskapp.DaisyDiskStandA: com.daisydiskapp.DaisyDiskStandAlone's
+# helper). -> the apps, a tab, the ids a cut name begins:
+# "/Applications/DbSchema.app", ", " between several -- one name may be the
+# stub of many apps (JavaApplicationStub). Nothing for a path or "?".
 app_flag() { # <NAME>
   case "$1" in ""|"?"|*/*) return 0 ;; esac
-  _af=""
+  _af=""; _ai=""
   for _ad in $APP_DIRS "$USERS_DIR"/*/Applications; do
-    for _ap in "$_ad"/*.app/Contents/MacOS/"$1" "$_ad"/*/*.app/Contents/MacOS/"$1"; do
-      [ -f "$_ap" ] || continue
-      _ap=${_ap%/Contents/MacOS/*}
-      case ", $_af, " in *", $_ap, "*) ;; *) _af="${_af:+$_af, }$_ap" ;; esac
+    for _ap in "$_ad"/*.app "$_ad"/*/*.app; do
+      if [ -f "$_ap/Contents/MacOS/$1" ]; then _id=""
+      elif [ "${#1}" -eq 32 ]; then
+        _id=$(bundle_id "$_ap")
+        case "$_id" in "$1"*) ;; *) continue ;; esac
+      else continue
+      fi
+      case ", $_af, " in *", $_ap, "*) continue ;; esac
+      _af="${_af:+$_af, }$_ap"
+      [ -z "$_id" ] || _ai="${_ai:+$_ai, }$_id"
     done
   done
-  printf '%s\n' "$_af"
+  printf '%s\t%s\n' "$_af" "$_ai"
 }
 
 # The checks of refusals on stdin, the grants in <FILE> -> one line per
@@ -1752,7 +1763,7 @@ render_refusals() { # <grants FILE>
       return 0
     }
     FILENAME == ARGV[1] { g[$3] = $4; gd[$3] = $6; next }
-    FILENAME == ARGV[2] { fl[$1] = $2; ap[$1] = $3; app[$1] = $4; next }
+    FILENAME == ARGV[2] { fl[$1] = $2; ap[$1] = $3; app[$1] = $4; aid[$1] = $5; next }
     ($12 == "probe" || $12 == "unpaired" || ($12 == "refused" && $8 == "") || $17 != "0") && vrb != "1" { next }
     { k = $2 SUBSEP $3 SUBSEP $5 SUBSEP $8 SUBSEP $9 SUBSEP $10 SUBSEP $12 SUBSEP $13 SUBSEP $14 SUBSEP $17
       if (!(k in n)) { o[++rows] = k; first[k] = $1; last[k] = $1; cl[k] = $2; av[k] = $3; rs[k] = $5
@@ -1786,7 +1797,7 @@ render_refusals() { # <grants FILE>
             : ap[c] || (q[4] ~ /^com\.apple\./ && !unnamed(q[4])) \
             ? apple_note \
             : app[c] != "" \
-            ? "tccd could not answer, so macOS never asked about this app (" app[c] "): Full Disk Access grants it (" us " add " (index(app[c], ", ") ? "<one of them>" : app[c]) " -- every protected file), or leave it refused for good: add " c " to DENIED_IGNORE in my-fda.conf (a rollout step)" \
+            ? "tccd could not answer, so macOS never asked about this app (" app[c] (aid[c] == "" ? "" : "; its id " aid[c] ", cut to 32 characters in the log") "): Full Disk Access grants it (" us " add " (index(app[c], ", ") ? "<one of them>" : app[c]) " -- every protected file), or leave it refused for good: add " c " to DENIED_IGNORE in my-fda.conf (a rollout step)" \
             : lv != "" \
             ? "tccd could not answer, and the shell it was asked about still runs (" lv "): that is the job -- a launcher with Full Disk Access for it is answered by the system tccd itself (" us " create)" \
             : unnamed(q[4]) \
@@ -3616,6 +3627,37 @@ t_denied_a_no_answer_for_an_app_names_it() {
   case "$(printf '%s\n' "$_o" | grep '^find ')" in *"nothing names the job behind it"*"denied --catch"*) ;; *) t_fail "no app: '$_o'"; return ;; esac
   case "$_o" in *"($US create)"*) t_fail "asks for a launcher: '$_o'" ;; *) t_pass ;; esac
 }
+# A check tccd could not answer whose program is an app's bundle id cut to 32
+# characters (the kernel's process name) names the app whose id it begins, and
+# the hint is the app's -- never "nothing names the job" (task N, horse
+# 2026-12-19 15:42:55: com.daisydiskapp.DaisyDiskStandA, DaisyDisk.app's
+# com.daisydiskapp.DaisyDiskStandAlone, file-read-data in /Users/admin/Library,
+# no answer[Connection invalid.], service '?', from -; the tccd line is
+# inferred from that rendering: the dot kept means no "(service=" followed).
+# A shorter name that begins an id is no cut, and stays unnamed.
+t_denied_a_no_answer_for_a_cut_bundle_id_names_its_app() {
+  mkdir -p "$T_DIR/apps/DaisyDisk.app/Contents/MacOS"
+  printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' '<plist version="1.0"><dict>' \
+    '<key>CFBundleIdentifier</key><string>com.daisydiskapp.DaisyDiskStandAlone</string>' '</dict></plist>' \
+    > "$T_DIR/apps/DaisyDisk.app/Contents/Info.plist"
+  : > "$T_DIR/apps/DaisyDisk.app/Contents/MacOS/DaisyDisk"
+  _ci="2026-12-19 15:42:55.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] one instance of XPC forwardMessage error: Connection invalid."
+  printf '%s\n' "$_ci" \
+    "2026-12-19 15:42:55.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: com.daisydiskapp.DaisyDiskStandA(7310) deny(1) file-read-data /Users/admin/Library/Mobile Documents" \
+    "$_ci" \
+    "2026-12-19 15:42:55.103 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: com.daisydiskapp.DaisyDiskStandA(7310) deny(1) file-read-data /Users/admin/Library/Group Containers/group.com.apple.notes" \
+    "2026-12-19 15:50:00.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] one instance of XPC forwardMessage error: Connection invalid." \
+    "2026-12-19 15:50:00.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: com.daisydiskapp(7400) deny(1) file-read-data /Users/admin/Library/Mobile Documents" \
+    > "$T_DIR/tccd.log"
+  _o=$(cmd_denied 2>&1)
+  _app="$T_DIR/apps/DaisyDisk.app"
+  case "$(printf '%s\n' "$_o" | grep '^com.daisydiskapp.DaisyDiskStandA .*Mobile Documents')" in
+    "com.daisydiskapp.DaisyDiskStandA "*" ? "*" no answer[Connection invalid.]"*"from - "*"file-read-data /Users/admin/Library/Mobile Documents -> tccd could not answer, so macOS never asked about this app ($_app; its id com.daisydiskapp.DaisyDiskStandAlone, cut to 32 characters in the log): Full Disk Access grants it ($US add $_app -- every protected file), or leave it refused for good: add com.daisydiskapp.DaisyDiskStandA to DENIED_IGNORE in my-fda.conf (a rollout step)") ;;
+    *) t_fail "task N, DaisyDisk: '$_o'"; return ;;
+  esac
+  case "$(printf '%s\n' "$_o" | grep '^com.daisydiskapp.DaisyDiskStandA .*group.com.apple.notes')" in *"never asked about this app ($_app;"*) ;; *) t_fail "second path: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^com.daisydiskapp ')" in *"nothing names the job behind it"*"denied --catch"*) t_pass ;; *) t_fail "a shorter name taken for a cut id: '$_o'" ;; esac
+}
 # A check tccd could not answer whose responsible process is only a shell
 # names that shell's command line while its pid still runs and started no
 # later than the refusal: that is the job, and the hint is its launcher (task
@@ -4717,7 +4759,7 @@ run_list() {
     t_list_points_a_refused_tool_at_its_job_not_at_remove \
     t_denied_a_probe_a_narrower_grant_allowed_is_no_refusal t_denied_a_probe_needs_the_very_next_allowed_request_of_that_process t_denied_a_probe_the_user_was_asked_about_is_no_refusal t_denied_an_answer_without_its_request_says_so t_denied_a_subject_without_its_request_says_so t_denied_an_attributed_answer_without_its_request_is_not_listed \
     t_denied_selects_the_services t_denied_takes_a_program_by_name_or_path t_denied_reports_without_the_grants \
-    t_denied_reports_a_refusal_tccd_never_answered t_denied_a_no_answer_from_a_launcher_asks_for_no_launcher t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher t_denied_a_no_answer_for_apples_own_says_so t_denied_a_no_answer_for_an_app_names_it t_denied_a_no_answer_from_a_running_shell_names_its_job t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second \
+    t_denied_reports_a_refusal_tccd_never_answered t_denied_a_no_answer_from_a_launcher_asks_for_no_launcher t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher t_denied_a_no_answer_for_apples_own_says_so t_denied_a_no_answer_for_an_app_names_it t_denied_a_no_answer_for_a_cut_bundle_id_names_its_app t_denied_a_no_answer_from_a_running_shell_names_its_job t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second \
     t_denied_service_part_leaves_out_an_unknown_service t_denied_since_reads_from_a_local_time t_denied_until_ends_a_since_window \
     t_denied_counts_kernel_refusals_with_no_privacy_check t_denied_tells_an_app_from_a_job t_denied_ignore_leaves_out_the_programs_named t_denied_leaves_homebrews_sandbox_out \
     t_denied_streams_without_spooling_log t_startup_cleans_stale_work_and_keeps_live \

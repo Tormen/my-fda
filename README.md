@@ -166,10 +166,13 @@ selection goes through the pipe `list` is made for:
   `?` -- never a guess. A program that is an app's executable
   (`<app>.app/Contents/MacOS/<program>` under `APP_DIRS`, a user's
   `~/Applications`, or one folder below) names that app -- a stub such as
-  `JavaApplicationStub` names every app that carries it. macOS never asked
-  about that app, so no Files and Folders switch exists for it: the hint is
-  `my-fda add <app>` (Full Disk Access, every protected file) or
-  `DENIED_IGNORE`.
+  `JavaApplicationStub` names every app that carries it. So does a program
+  of 32 characters -- the kernel cuts a process name there -- that begins an
+  app's bundle id: `com.daisydiskapp.DaisyDiskStandA` names DaisyDisk.app
+  (`its id com.daisydiskapp.DaisyDiskStandAlone, cut to 32 characters in the
+  log`). macOS never asked about that app, so no Files and Folders switch
+  exists for it: the hint is `my-fda add <app>` (Full Disk Access, every
+  protected file) or `DENIED_IGNORE`.
   When `from` is only a shell whose pid still runs and started no later than
   the refusal (`ps`'s `lstart`; a later start is the pid used again), its
   command line is the job -- `(pid 490, started 2026-12-17 22:56:30: /bin/dash
