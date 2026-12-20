@@ -211,8 +211,10 @@ GRANTS -- the "+" and "-" of System Settings > Full Disk Access
                 tccd that answered (system[0], or a user's: alice[501]), how
                 often, when last (-V: first), the binary that touched the
                 file (via), the process macOS held responsible (from; "-":
-                none; -V: its TCC identifier, path, uid and pid), and what
-                to do. A refusal from an ssh login names Remote Login's own
+                none; -V: its TCC identifier, path, uid and pid), the
+                operation and the path when the kernel's line of that
+                second names them, and what to do. A refusal from an ssh
+                login names Remote Login's own
                 switch. A Full Disk Access probe that a narrower grant (the
                 volume, the folder) allowed right after refused nothing: it
                 is counted, -V shows it. A check tccd could not answer (it
@@ -1528,8 +1530,11 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
         d1 = d2 = d3 = d4 = "-"
         if (j > 0) { d1 = SV[j]; d2 = AV[j]; d3 = AR[j]; d4 = TU[j] }
         else if (OP[i] != "") { d1 = OP[i]; d2 = PA[i]; d3 = WY[i]; d4 = IDN[i] }
-        printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", T[i], CL[i], AV[i], VV[i], RR[i], PD[i], UU[i],
-          SV[i], AR[i], TU[i], IDN[i], kind, d1, d2, d3, d4, lo
+        # queued for the kernel line of its second (kfill), which names the
+        # operation and the path of an answered refusal
+        nq++; qa[nq] = T[i] "\t" CL[i] "\t" AV[i] "\t" VV[i] "\t" RR[i] "\t" PD[i] "\t" UU[i] "\t" SV[i] "\t" AR[i] "\t" TU[i] "\t" IDN[i] "\t" kind
+        qo[nq] = d1; qw[nq] = d2; qz[nq] = d3 "\t" d4 "\t" lo
+        qp[nq] = PD[i]; qd[nq] = D[i]; qs[nq] = SS[i]; qf[nq] = (kind == "refused" && j == 0 && OP[i] == "")
         return
       }
       # what --catch waits for: a refusal; with -V, as in a listing, also a
@@ -1550,6 +1555,26 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
       delete VV[i]; delete RR[i]; delete PD[i]; delete UU[i]; delete SV[i]; delete TU[i]; delete IDN[i]; delete cap[i]; delete ct[i]
       delete OP[i]; delete PA[i]; delete WY[i]
     }
+    # the queued lines, in order, while the first is over a second older than
+    # date d, second t (all of them for d ""): no kernel line can follow for it
+    function flushq(d, t) {
+      while (qh < nq && (d == "" || qd[qh + 1] != d || t - qs[qh + 1] > 1)) {
+        qh++; print qa[qh] "\t" qo[qh] "\t" qw[qh] "\t" qz[qh]
+        delete qa[qh]; delete qo[qh]; delete qw[qh]; delete qz[qh]; delete qp[qh]; delete qd[qh]; delete qs[qh]; delete qf[qh]
+      }
+    }
+    # the kernel line of an answered refusal (pid kp, date d, second t): its
+    # operation and path go onto each refusal of that pid in the second
+    # before it that names none -- queued, or still held as a probe may be
+    function kfill(kp, d, t, op, pa,   q, e, p) {
+      for (q = qh + 1; q <= nq; q++)
+        if (qf[q] && qp[q] == kp && qd[q] == d && t - qs[q] >= 0 && t - qs[q] <= 1) { qo[q] = op; qw[q] = pa; qf[q] = 0 }
+      for (e in pend) {
+        p = pend[e]
+        if (PD[p] == kp && D[p] == d && t - SS[p] >= 0 && t - SS[p] <= 1 && OP[p] == "") { OP[p] = op; PA[p] = pa }
+      }
+    }
+    catch == "" { flushq($1, secs($2)) }
     function failed(sv, why, tg, tu,   t) {   # a check tccd could not answer, at the moment it failed
       t = secs($2)
       # two failures for different services within a second: which one a
@@ -1576,8 +1601,9 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
     }
     # The kernel refusing: paired with a failure of the second before it --
     # the kernel line names no service, the failure no path -- or, with
-    # none, the kernel side of a refusal tccd answered (left out: that
-    # answer is the line), or a refusal with no answer seen at all.
+    # none, the kernel side of a refusal tccd answered (no line of its own:
+    # it names that answer'"'"'s operation and path), or a refusal with no
+    # answer seen at all.
     $4 ~ /^kernel\[/ && index($0, "System Policy: ") {
       x = $0; sub(/.*System Policy: /, "", x)
       if (x !~ /^[^(]+\([0-9]+\) deny\(/) next
@@ -1589,7 +1615,7 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
       t = secs($2)
       kd = "noanswer"
       if (fd == $1 && t - ft >= 0 && t - ft <= 1) { sv = (fa ? "" : fsv); w = fwhy; tg = ftg; tu = ftu }
-      else if ((kp in rec) && rec[kp] == $1 && t - rsec[kp] <= 1) next
+      else if ((kp in rec) && rec[kp] == $1 && t - rsec[kp] <= 1) { kfill(kp, $1, t, op, pa); next }
       # no tccd or sandboxd failure came with it: another macOS protection
       # (contactsd writing under /private/var/db, a system-privilege), not a
       # privacy refusal -- counted, shown with -V
@@ -1663,6 +1689,7 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
       if (done) exit
       for (S in pend) inv[pend[S]] = 1
       for (i = 1; i <= n; i++) if (i in inv) emit(i, "refused", 0)
+      flushq("", 0)
     }'
 }
 
@@ -1833,6 +1860,8 @@ render_refusals() { # <grants FILE>
         # left refused for good: what to do about a refusal is moot
         if (lo[k] == "1") note = "ignored (DENIED_IGNORE)"
         if (lo[k] == "2") note = "Homebrew'"'"'s sandbox: brew keeps every privacy grant from its sandboxed workers on purpose -- no launcher reaches them and a grant would undo it: nothing to do"
+        # an answered refusal the kernel line of its second named: what was refused, as for a no-answer one
+        if (kind[k] == "refused" && sv[k] != "") { split(pn[k], q, SUBSEP); if (q[1] != "-") note = q[1] " " q[2] " -> " note }
         ss[i] = (sv[k] == "" ? "?" : short(sv[k])); cnt[i] = n[k] "x"; nt[i] = note
         if (vrb == "1") vs[i] = via[k]
         else { vs[i] = via[k]; sub(/,.*/, "", vs[i]); sub(/.*\//, "", vs[i]); if (nv[k] > 1) vs[i] = vs[i] " (+" nv[k] - 1 ")" }
@@ -3849,6 +3878,31 @@ t_denied_tells_an_app_from_a_job() {
   case "$(printf '%s\n' "$_o" | grep '^com.epson.edca ')" in *launcher*) t_fail "app told to get a launcher: '$_o'"; return ;; esac
   case "$_o" in *"/bin/vol "*"no grant here -> give its job a launcher with Full Disk Access"*) t_pass ;; *) t_fail "job: '$_o'" ;; esac
 }
+# The kernel's line beside an answered refusal names what was refused: its
+# operation and path go on that refusal's line, as for a no-answer one. The
+# real case: ada, 2026-12-19 16:56:07, '/Library/PrivilegedHelperTools/
+# my-fda-my-ai_agent SystemPolicyAllFiles denied[0] reason[5] tccd system[0]
+# 1x ... via trash from my-fda-my-ai_agent no grant -> my-fda add ...' named
+# no file, and once tccd's lines had left the log nothing could tell it
+# (task AB). The kernel line is inferred: its pid and path are made up. The
+# second check is a probe refused too (Full Disk Access, then the Desktop),
+# both answered before the kernel line: each gets the path.
+t_denied_an_answered_refusal_names_its_kernel_path() {
+  _ag=/Library/PrivilegedHelperTools/my-fda-my-ai_agent
+  _v="[com.apple.sandbox.reporting:violation] System Policy:"
+  { t_check 191 5600.1 "$SERVICE" "$_ag" /usr/bin/trash 0 16:56:07 5600
+    printf '%s\n' "2026-10-25 16:56:07.301 E  kernel[0:2d10ca0] $_v trash(5600) deny(1) file-read-data /Users/admin/Desktop/old"
+    t_check 191 5700.1 "$SERVICE" "$T_DIR/bin/tool" /bin/ls 0 16:57:00 5700
+    t_check 191 5700.2 kTCCServiceSystemPolicyDesktopFolder "$T_DIR/bin/tool" /bin/ls 0 16:57:00 5700
+    printf '%s\n' "2026-10-25 16:57:00.301 E  kernel[0:2d10ca0] $_v ls(5700) deny(1) file-read-data /Users/admin/Desktop"
+  } | sed 's/^2026-10-25 /2026-12-19 /' > "$T_DIR/tccd.log"
+  _o=$(cmd_denied 2>&1)
+  case "$(printf '%s\n' "$_o" | grep -F "$_ag ")" in *" SystemPolicyAllFiles "*" denied[0] reason[5]  tccd system[0]  1x  last 2026-12-19 16:56:07  via trash  from my-fda-my-ai_agent  file-read-data /Users/admin/Desktop/old -> no grant -> my-fda add $_ag") ;; *) t_fail "agent: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep -F "$T_DIR/bin/tool " | grep -F " SystemPolicyDesktopFolder ")" in *"via ls "*" from tool "*" file-read-data /Users/admin/Desktop -> no grant here"*) ;; *) t_fail "narrower, answered at once: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep -F "$T_DIR/bin/tool " | grep -F " SystemPolicyAllFiles ")" in *"via ls "*" from tool "*" file-read-data /Users/admin/Desktop -> no grant -> "*) ;; *) t_fail "Full Disk Access before it: '$_o'"; return ;; esac
+  case "$_o" in *"other[kernel]"*|*"no answer["*|*"kernel refusal(s) with no privacy check"*) t_fail "the kernel line counted as its own: '$_o'"; return ;; esac
+  case "$_o" in *"3 refused check(s) from 2 program(s)"*) t_pass ;; *) t_fail "summary: '$_o'" ;; esac
+}
 # DENIED_IGNORE: the programs named (globs, any case, as program, via or
 # from) are left out -- counted, shown with -V, gone with -Q -- and nothing
 # else is.
@@ -4761,7 +4815,7 @@ run_list() {
     t_denied_selects_the_services t_denied_takes_a_program_by_name_or_path t_denied_reports_without_the_grants \
     t_denied_reports_a_refusal_tccd_never_answered t_denied_a_no_answer_from_a_launcher_asks_for_no_launcher t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher t_denied_a_no_answer_for_apples_own_says_so t_denied_a_no_answer_for_an_app_names_it t_denied_a_no_answer_for_a_cut_bundle_id_names_its_app t_denied_a_no_answer_from_a_running_shell_names_its_job t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second \
     t_denied_service_part_leaves_out_an_unknown_service t_denied_since_reads_from_a_local_time t_denied_until_ends_a_since_window \
-    t_denied_counts_kernel_refusals_with_no_privacy_check t_denied_tells_an_app_from_a_job t_denied_ignore_leaves_out_the_programs_named t_denied_leaves_homebrews_sandbox_out \
+    t_denied_counts_kernel_refusals_with_no_privacy_check t_denied_tells_an_app_from_a_job t_denied_an_answered_refusal_names_its_kernel_path t_denied_ignore_leaves_out_the_programs_named t_denied_leaves_homebrews_sandbox_out \
     t_denied_streams_without_spooling_log t_startup_cleans_stale_work_and_keeps_live \
                 t_add_takes_a_file_the_screen_user_reads_through_a_group \
                 t_launcher_is_readable_and_run_by_root_only \

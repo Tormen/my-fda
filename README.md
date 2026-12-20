@@ -133,7 +133,9 @@ selection goes through the pipe `list` is made for:
   (`denied[0] reason[5]`: authValue, authReason), the tccd that answered
   (`system[0]`, or a user's, `alice[501]`: a volume or folder grant is that
   user's), how often, when last, the binary that touched the file (`via`),
-  the process macOS held responsible for it (`from`), and what to do --
+  the process macOS held responsible for it (`from`), the operation and the
+  path refused when the kernel's `System Policy:` line of that second names
+  them (`file-read-data /Users/admin/Desktop`), and what to do --
   `/bin/dash  SystemPolicyAllFiles ... via diskutil  from dash  a shell` is
   a root shell script running diskutil, and needs a launcher. `from
   sshd-keygen-wrapper` is an ssh login: Remote Login passes no Full Disk
@@ -142,7 +144,8 @@ selection goes through the pipe `list` is made for:
   macOS names (an app or agent spawning git, say) -- tccd's log does not say
   who, so `denied --catch` waits for the next refusal and shows the process,
   its parents and its open files while it still runs -- tccd names no file
-  either, and what the process has open is the nearest there is.
+  either, and where no kernel line names it, what the process has open is
+  the nearest there is.
 - **A probe is not a refusal.** For a file, macOS asks Full Disk Access
   first and, when that is not allowed, the narrower protection in the
   caller's very next request (its msgID is `<caller pid>.<sequence>`,
@@ -184,8 +187,8 @@ selection goes through the pipe `list` is made for:
   shell, `XProtectRemediator*`, or a daemon/agent under `SYS_LAUNCHD_DIRS`),
   it is marked Apple's own as for an answered refusal.
   The kernel's side of a refusal tccd answered is not
-  listed twice. Its `Sandbox: ...` lines are other sandboxes' and are left
-  out.
+  listed twice: its operation and path go on that answer's line. Its
+  `Sandbox: ...` lines are other sandboxes' and are left out.
 - **A kernel refusal with no privacy check.** A `System Policy:` line with
   no tccd or sandboxd failure in the second before it is another macOS
   protection -- a daemon writing under `/private/var/db`, a
