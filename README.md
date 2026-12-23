@@ -187,7 +187,10 @@ selection goes through the pipe `list` is made for:
   shell, `XProtectRemediator*`, or a daemon/agent under `SYS_LAUNCHD_DIRS`),
   it is marked Apple's own as for an answered refusal.
   The kernel's side of a refusal tccd answered is not
-  listed twice: its operation and path go on that answer's line. Its
+  listed twice: its operation and path go on that answer's line. When no
+  kernel line follows within a second (macOS 27), a `tccd` failure line that
+  names the service and program is still listed on its own as
+  `no answer[<why>]`, with `via -` and no path. Its
   `Sandbox: ...` lines are other sandboxes' and are left out.
 - **A kernel refusal with no privacy check.** A `System Policy:` line with
   no tccd or sandboxd failure in the second before it is another macOS

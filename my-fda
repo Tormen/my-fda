@@ -219,7 +219,9 @@ GRANTS -- the "+" and "-" of System Settings > Full Disk Access
                 volume, the folder) allowed right after refused nothing: it
                 is counted, -V shows it. A check tccd could not answer (it
                 could not reach the tccd it forwards to) is the kernel's
-                refusal: no answer[why], the operation and the path, and
+                refusal -- or, when no kernel line follows (macOS 27), tccd's
+                own failure line, with its service, pid and program: no
+                answer[why], the operation and the path when logged, and
                 from: the program tccd was asked about. A program that is
                 an app's executable (<app>.app/Contents/MacOS/<program>
                 under APP_DIRS or a user's ~/Applications), or of 32
@@ -1529,6 +1531,7 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
       if (catch == "") {
         d1 = d2 = d3 = d4 = "-"
         if (j > 0) { d1 = SV[j]; d2 = AV[j]; d3 = AR[j]; d4 = TU[j] }
+        else if (kind == "noanswer" || kind == "unpaired") { d1 = (OP[i] == "" ? "-" : OP[i]); d2 = (PA[i] == "" ? "-" : PA[i]); d3 = WY[i]; d4 = IDN[i] }
         else if (OP[i] != "") { d1 = OP[i]; d2 = PA[i]; d3 = WY[i]; d4 = IDN[i] }
         # queued for the kernel line of its second (kfill), which names the
         # operation and the path of an answered refusal
@@ -1574,7 +1577,27 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
         if (PD[p] == kp && D[p] == d && t - SS[p] >= 0 && t - SS[p] <= 1 && OP[p] == "") { OP[p] = op; PA[p] = pa }
       }
     }
-    catch == "" { flushq($1, secs($2)) }
+    # pending tccd failures waiting up to a second for a kernel "System Policy:"
+    # line (macOS 27.0 often logs none); any still unpaired after a second is
+    # emitted as noanswer from tccd'"'"'s own service, pid and target_id
+    function flushf(d, t,   cl) {
+      while (pfh < npf && (d == "" || pfd[pfh + 1] != d || t - pfs[pfh + 1] > 1)) {
+        pfh++
+        if (!pfp[pfh]) {
+          cl = pfti[pfh]; sub(/-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]+$/, "", cl)
+          n++; T[n] = pfT[pfh]; D[n] = pfd[pfh]; SS[n] = pfs[pfh]
+          CL[n] = cl; AV[n] = "-"; AR[n] = "-"; VV[n] = "-"; RR[n] = "-"
+          PD[n] = (pfpd[pfh] == "" ? "-" : pfpd[pfh]); UU[n] = "-"
+          SV[n] = pfsv[pfh]; TU[n] = pftu[pfh]; IDN[n] = pftg[pfh]
+          OP[n] = ""; PA[n] = ""; WY[n] = pfw[pfh]
+          emit(n, "noanswer", 0)
+          forget(n)
+        }
+        delete pfT[pfh]; delete pfd[pfh]; delete pfs[pfh]; delete pfsv[pfh]; delete pfw[pfh]
+        delete pftg[pfh]; delete pftu[pfh]; delete pfti[pfh]; delete pfpd[pfh]; delete pfp[pfh]
+      }
+    }
+    catch == "" { flushf($1, secs($2)); flushq($1, secs($2)) }
     function failed(sv, why, tg, tu,   t) {   # a check tccd could not answer, at the moment it failed
       t = secs($2)
       # two failures for different services within a second: which one a
@@ -1586,9 +1609,14 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
       rf++
       w = $0; sub(/.*forwardMessage error: /, "", w); sub(/\. \(service=.*/, "", w)
       p = $4; sub(/^tccd\[/, "", p); sub(/:.*/, "", p)
-      tid = field("target_id", $0); tpid = field("target_pid", $0)
+      sv = field("service", $0); tid = field("target_id", $0); tpid = field("target_pid", $0)
       tg = (tid == "" && tpid == "" ? "-" : tid "[" tpid "]")
-      failed(field("service", $0), w, tg, (p in tpu ? tname(tpu[p]) : "?"))
+      tu = (p in tpu ? tname(tpu[p]) : "?")
+      failed(sv, w, tg, tu)
+      if (catch == "" && sv != "" && tid != "") {
+        npf++; pfT[npf] = $1 " " substr($2, 1, 8); pfd[npf] = $1; pfs[npf] = secs($2)
+        pfsv[npf] = sv; pfw[npf] = w; pftg[npf] = tg; pftu[npf] = tu; pfti[npf] = tid; pfpd[npf] = tpid; pfp[npf] = 0
+      }
       next
     }
     $4 ~ /^sandboxd\[/ && index($0, "tcc_server_message_request_authorization(") {
@@ -1623,6 +1651,7 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
         else { sv = ""; w = "none seen"; tg = "-"; tu = "?"; kd = "unpaired" }
       } else if (fd == $1 && t - ft >= 0 && t - ft <= 1) {
         sv = (fa ? "" : fsv); w = fwhy; tg = ftg; tu = ftu
+        for (fi = pfh + 1; fi <= npf; fi++) if (pfd[fi] == $1 && t - pfs[fi] >= 0 && t - pfs[fi] <= 1) pfp[fi] = 1
         kkind[kk] = "noanswer"; ksv[kk] = sv; kw[kk] = w; ktg[kk] = tg; ktu[kk] = tu
       } else if ((kp in rec) && rec[kp] == $1 && t - rsec[kp] <= 1) {
         kkind[kk] = "answered"; kfill(kp, $1, t, op, pa); next
@@ -1700,6 +1729,7 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
         if (co != "") { printf " [%s]", co > counts; close(counts) }
       }
       if (done) exit
+      flushf("", 0)
       for (S in pend) inv[pend[S]] = 1
       for (i = 1; i <= n; i++) if (i in inv) emit(i, "refused", 0)
       flushq("", 0)
@@ -1711,12 +1741,13 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
 # Never true for paths, shells (SHELLS) or general tools (GENERAL_TOOLS).
 apple_daemon_flag() { # <NAME>
   case "$1" in ""|"?"|*/*) return 0 ;; esac
+  _ad_n=${1#com.apple.}
   for _ad in $SHELLS; do
-    [ "$1" = "${_ad##*/}" ] && return 0
+    [ "$_ad_n" = "${_ad##*/}" ] && return 0
   done
   for _ad in $GENERAL_TOOLS; do
     # shellcheck disable=SC2254  # the pattern is a glob on purpose
-    case "$1" in $_ad) return 0 ;; esac
+    case "$_ad_n" in $_ad) return 0 ;; esac
   done
   case "$1" in com.apple.*|XProtectRemediator*) printf '1\n'; return 0 ;; esac
   for _ad in $SYS_LAUNCHD_DIRS; do
@@ -1750,7 +1781,12 @@ app_flag() { # <NAME>
       elif [ "${#1}" -eq 32 ]; then
         _id=$(bundle_id "$_ap")
         case "$_id" in "$1"*) ;; *) continue ;; esac
-      else continue
+      else
+        case "$1" in
+          com.apple.*) continue ;;
+          *.*) [ "$(bundle_id "$_ap")" = "$1" ] || continue; _id="" ;;
+          *) continue ;;
+        esac
       fi
       case ", $_af, " in *", $_ap, "*) continue ;; esac
       _af="${_af:+$_af, }$_ap"
@@ -1830,7 +1866,7 @@ render_refusals() { # <grants FILE>
           split(pn[k], q, SUBSEP)
           # only a shell named: while that shell still runs, its command line is the job (pt: when q[4] was named)
           lv = unnamed(q[4]) ? alive(q[4], pt[k]) : ""
-          note = q[1] " " q[2] " -> " (q[3] == "none seen" \
+          note = (q[1] == "-" ? "" : q[1] " " q[2] " -> ") (q[3] == "none seen" \
             ? "no tccd answer in the log: catch the next one (" us " denied --catch)" \
             : q[4] ~ /(^|\/)my-fda-[^\/]*(\[[0-9]+\])?$/ \
             ? "tccd could not answer, and it runs from what is already a my-fda launcher: no grant to add -- act only if what ran it failed" \
@@ -3735,6 +3771,39 @@ t_denied_a_no_answer_from_a_running_shell_names_its_job() {
     *) t_fail "a pid used again: '$_o'" ;;
   esac
 }
+# A check tccd could not answer when no kernel line follows it (task AA, ada
+# macOS 27.0, 2026-12-23 13:20:59): tccd's forwardMessage error names the
+# service, pid and target_id, and sandboxd's failure for the same service is
+# not double-counted; a shell (com.apple.sh) is not mistaken for Apple's
+# own; an ad-hoc UUID suffix (python3-5555...) is trimmed in the program
+# column; a non-file service (AddressBook) is filtered by DENIED_SERVICES;
+# and a failure that DOES get a kernel line within a second is listed once.
+t_denied_a_no_answer_without_a_kernel_line_is_still_listed() {
+  _ci="one instance of XPC forwardMessage error: Connection invalid."
+  _sb="tcc_server_message_request_authorization(kTCCServiceSystemPolicyDesktopFolder) failed: Error Domain=kTCCErrorDomain Code=2 \"missing 'auth_value' in reply message\" UserInfo={NSDescription=missing 'auth_value' in reply message}"
+  { t_check 192 75371.725 "$SERVICE" /bin/ls /bin/ls 0 13:20:59 83450 -
+    printf '%s\n' \
+      "2026-10-25 13:20:59.073 E  tccd[192:756eee4] [com.apple.TCC:access] $_ci (service=kTCCServiceSystemPolicyDesktopFolder, requestor=com.apple.sandboxd, target_pid=83450, target_id=com.apple.ls, auid=0)" \
+      "2026-10-25 13:20:59.073 E  sandboxd[75371:75c0670] $_sb" \
+      "2026-10-25 13:21:02.100 E  tccd[192:756eee4] [com.apple.TCC:access] $_ci (service=kTCCServiceSystemPolicyRemovableVolumes, requestor=com.apple.sandboxd, target_pid=490, target_id=com.apple.sh, auid=0)" \
+      "2026-10-25 13:21:04.100 E  tccd[192:756eee4] [com.apple.TCC:access] $_ci (service=kTCCServiceSystemPolicySysAdminFiles, requestor=com.apple.sandboxd, target_pid=18476, target_id=python3-55554944e9d00cc08b2730af91d9f8cbc50e2ba2, auid=0)" \
+      "2026-10-25 13:21:06.100 E  tccd[192:756eee4] [com.apple.TCC:access] $_ci (service=kTCCServiceAddressBook, requestor=com.apple.mds, target_pid=95088, target_id=com.apple.CrashReporter, auid=0)" \
+      "2026-10-25 13:21:08.100 E  tccd[192:756eee4] [com.apple.TCC:access] $_ci (service=kTCCServiceSystemPolicyAllFiles, requestor=com.apple.sandboxd, target_pid=77260, target_id=my-fda-my-rollout, auid=0)" \
+      "2026-10-25 13:21:08.105 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: diskutil(4717) deny(1) file-ioctl path:/dev/rdisk0"
+  } | sed 's/^2026-10-25 /2026-12-23 /' > "$T_DIR/tccd.log"
+  _o=$(cmd_denied 2>&1)
+  case "$_o" in *"- - ->"*) t_fail "empty path printed as '- - ->': '$_o'"; return ;; esac
+  case "$_o" in *AddressBook*|*CrashReporter*) t_fail "non-file service listed: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^com.apple.ls ')" in *"SystemPolicyDesktopFolder"*"no answer[Connection invalid]"*"tccd system[0]"*" 1x "*"last 2026-12-23 13:20:59"*"via -"*"from com.apple.ls[83450]"*"Apple's own"*) ;; *) t_fail "task AA, com.apple.ls: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^com.apple.sh ')" in *"Apple's own"*) t_fail "shell marked Apple's own: '$_o'"; return ;; *"SystemPolicyRemovableVolumes"*"no answer[Connection invalid]"*"from com.apple.sh[490]"*"nothing names the job behind it: find it first ($US denied --catch)"*) ;; *) t_fail "shell: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^python3 ')" in *"SystemPolicySysAdminFiles"*"no answer[Connection invalid]"*"from python3[18476]"*"a launcher with Full Disk Access"*) ;; *) t_fail "python3: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^my-fda-my-rollout ')" in "") ;; *) t_fail "paired failure listed twice: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^diskutil ')" in *"no answer[Connection invalid]"*"from my-fda-my-rollout[77260]"*"file-ioctl path:/dev/rdisk0 ->"*) ;; *) t_fail "paired kernel row: '$_o'"; return ;; esac
+  case "$_o" in *"5 refused check(s) from 5 program(s)"*) ;; *) t_fail "summary: '$_o'"; return ;; esac
+  _o=$( (SERVICE_SEL=all; VRB=1; cmd_denied) 2>&1)
+  case "$_o" in *"com.apple.CrashReporter"*"AddressBook"*"no answer[Connection invalid]"*) ;; *) t_fail "--service all: '$_o'"; return ;; esac
+  case "$_o" in *"from python3-55554944e9d00cc08b2730af91d9f8cbc50e2ba2[18476]"*) t_pass ;; *) t_fail "-V full target_id: '$_o'" ;; esac
+}
 t_denied_reports_a_refusal_tccd_never_answered() {
   t_real_noanswer > "$T_DIR/tccd.log"
   _o=$(cmd_denied 2>&1)
@@ -3762,8 +3831,8 @@ t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second() {
   case "$_o" in *"touch "*" ?  "*"other[kernel]"*"file-write-create /private/etc/x -> no tccd or sandboxd failure came with it"*) ;; *) t_fail "alone, -V: '$_o'"; return ;; esac
   printf '%s\n' "2026-11-11 00:09:00.096 E  tccd[192:2d10ca2] $_fe" "2026-11-11 00:09:02.096 E  kernel[0:2d10ca0] $_k" > "$T_DIR/tccd.log"
   _o=$(cmd_denied 2>&1)
-  case "$_o" in *"no answer["*) t_fail "2 s apart, paired: '$_o'"; return ;; esac
-  case "$_o" in *"1 kernel refusal(s) with no privacy check"*) ;; *) t_fail "2 s apart: '$_o'"; return ;; esac
+  case "$_o" in *touch*|*"/private/etc/x"*) t_fail "2 s apart, paired: '$_o'"; return ;; esac
+  case "$_o" in *"python3 "*"SystemPolicySysAdminFiles"*"no answer[Connection invalid]"*"; 1 kernel refusal(s) with no privacy check"*) ;; *) t_fail "2 s apart: '$_o'"; return ;; esac
   printf '%s\n' "2026-11-11 00:09:02.096 E  tccd[192:2d10ca2] $_fe" \
     "2026-11-11 00:09:02.500 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicyDesktopFolder) failed: Error Domain=kTCCErrorDomain Code=2 \"x\" UserInfo={}" \
     "2026-11-11 00:09:02.600 E  kernel[0:2d10ca0] $_k" > "$T_DIR/tccd.log"
@@ -4873,7 +4942,7 @@ run_list() {
     t_list_points_a_refused_tool_at_its_job_not_at_remove \
     t_denied_a_probe_a_narrower_grant_allowed_is_no_refusal t_denied_a_probe_needs_the_very_next_allowed_request_of_that_process t_denied_a_probe_the_user_was_asked_about_is_no_refusal t_denied_an_answer_without_its_request_says_so t_denied_a_subject_without_its_request_says_so t_denied_an_attributed_answer_without_its_request_is_not_listed \
     t_denied_selects_the_services t_denied_takes_a_program_by_name_or_path t_denied_reports_without_the_grants \
-    t_denied_reports_a_refusal_tccd_never_answered t_denied_a_no_answer_from_a_launcher_asks_for_no_launcher t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher t_denied_a_no_answer_for_apples_own_says_so t_denied_a_no_answer_for_an_app_names_it t_denied_a_no_answer_for_a_cut_bundle_id_names_its_app t_denied_a_no_answer_from_a_running_shell_names_its_job t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second \
+    t_denied_reports_a_refusal_tccd_never_answered t_denied_a_no_answer_from_a_launcher_asks_for_no_launcher t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher t_denied_a_no_answer_for_apples_own_says_so t_denied_a_no_answer_for_an_app_names_it t_denied_a_no_answer_for_a_cut_bundle_id_names_its_app t_denied_a_no_answer_from_a_running_shell_names_its_job t_denied_a_no_answer_without_a_kernel_line_is_still_listed t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second \
     t_denied_service_part_leaves_out_an_unknown_service t_denied_since_reads_from_a_local_time t_denied_until_ends_a_since_window \
     t_denied_counts_kernel_refusals_with_no_privacy_check t_denied_tells_an_app_from_a_job t_denied_an_answered_refusal_names_its_kernel_path t_denied_a_duplicate_report_belongs_to_its_refusal t_denied_ignore_leaves_out_the_programs_named t_denied_leaves_homebrews_sandbox_out \
     t_denied_streams_without_spooling_log t_startup_cleans_stale_work_and_keeps_live \
