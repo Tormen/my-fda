@@ -397,6 +397,25 @@ its default (skipped without perl).
 
 ## Learned
 
+### 2026-12-23 13:20  #FROM:log show around four blocked reads, as root launchd jobs without a grant (macOS 26.5.1 25F80 and macOS 27.0 26A428)
+
+The reads, each `Operation not permitted`: `head` of the system TCC.db (once, then three times in one
+process), `ls` of a user's `Library/Mail`, `ls` of a user's Desktop.
+
+- macOS 26.5.1: each of the four has its kernel `System Policy: <process>(<pid>) deny(1) ...` line, same
+  pid, within milliseconds of tccd's answer. Repeats come seconds later as one line, `3 duplicate
+  reports for System Policy: ...`.
+- macOS 27.0: none of the four has a kernel line; tccd's lines are all there. The log held no
+  `System Policy:` line of the last 24h; its tccd answers began 4h45 before.
+- The same macOS 27.0 machine did log such lines at other times: 2026-12-17 22:57:45 and 2026-12-22
+  23:48:01, both within minutes of a boot. Why only then is not known.
+- An unanswered check on macOS 27.0: `one instance of XPC forwardMessage error: Connection invalid.
+  (service=kTCCServiceSystemPolicyDesktopFolder, requestor=com.apple.sandboxd, target_pid=<pid>,
+  target_id=com.apple.ls, auid=0)`, then sandboxd's `failed: ... missing 'auth_value'`.
+
+For my-fda: a refusal without a kernel line is no proof that nothing was blocked, and the macOS
+version does not tell when it is: only a log that shows kernel lines around that moment can.
+
 ### 2026-12-16 23:56  #FROM:log show, log config --status, ps (macOS 26.5.1 25F80, horse, as root)
 
 - tccd's `AUTHREQ_RESULT` lines over 2d: 1, in the 23h hour, alike by `process == "tccd"`, by
