@@ -1603,7 +1603,8 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
     # the kernel line names no service, the failure no path -- or, with
     # none, the kernel side of a refusal tccd answered (no line of its own:
     # it names that answer'"'"'s operation and path), or a refusal with no
-    # answer seen at all.
+    # answer seen at all. A later "<N> duplicate reports for System Policy:"
+    # belongs to the earlier refusal of the same pid, operation and path.
     $4 ~ /^kernel\[/ && index($0, "System Policy: ") {
       x = $0; sub(/.*System Policy: /, "", x)
       if (x !~ /^[^(]+\([0-9]+\) deny\(/) next
@@ -1611,15 +1612,27 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
       pr = x; sub(/\(.*/, "", pr); kp = x; sub(/^[^(]*\(/, "", kp); sub(/\).*/, "", kp)
       x = substr(x, index(x, ") deny(") + 2); sub(/^deny\([0-9]+\) /, "", x)
       op = x; sub(/ .*/, "", op); pa = x; sub(/^[^ ]+ ?/, "", pa)
-      dup = 1; if (match($0, /[0-9]+ duplicate reports for System Policy: /)) dup = substr($0, RSTART, RLENGTH) + 0
+      dup = 1; isdup = 0
+      if (match($0, /[0-9]+ duplicate reports for System Policy: /)) { dup = substr($0, RSTART, RLENGTH) + 0; isdup = 1 }
+      kk = kp SUBSEP op SUBSEP pa
       t = secs($2)
       kd = "noanswer"
-      if (fd == $1 && t - ft >= 0 && t - ft <= 1) { sv = (fa ? "" : fsv); w = fwhy; tg = ftg; tu = ftu }
-      else if ((kp in rec) && rec[kp] == $1 && t - rsec[kp] <= 1) { kfill(kp, $1, t, op, pa); next }
-      # no tccd or sandboxd failure came with it: another macOS protection
-      # (contactsd writing under /private/var/db, a system-privilege), not a
-      # privacy refusal -- counted, shown with -V
-      else { sv = ""; w = "none seen"; tg = "-"; tu = "?"; kd = "unpaired" }
+      if (isdup && (kk in kkind)) {
+        if (kkind[kk] == "answered") { kfill(kp, $1, t, op, pa); next }
+        if (kkind[kk] == "noanswer") { sv = ksv[kk]; w = kw[kk]; tg = ktg[kk]; tu = ktu[kk] }
+        else { sv = ""; w = "none seen"; tg = "-"; tu = "?"; kd = "unpaired" }
+      } else if (fd == $1 && t - ft >= 0 && t - ft <= 1) {
+        sv = (fa ? "" : fsv); w = fwhy; tg = ftg; tu = ftu
+        kkind[kk] = "noanswer"; ksv[kk] = sv; kw[kk] = w; ktg[kk] = tg; ktu[kk] = tu
+      } else if ((kp in rec) && rec[kp] == $1 && t - rsec[kp] <= 1) {
+        kkind[kk] = "answered"; kfill(kp, $1, t, op, pa); next
+      } else {
+        # no tccd or sandboxd failure came with it: another macOS protection
+        # (contactsd writing under /private/var/db, a system-privilege), not a
+        # privacy refusal -- counted, shown with -V
+        sv = ""; w = "none seen"; tg = "-"; tu = "?"; kd = "unpaired"
+        kkind[kk] = "unpaired"
+      }
       n++; T[n] = $1 " " substr($2, 1, 8); D[n] = $1; SS[n] = t
       CL[n] = pr; AV[n] = "-"; AR[n] = "-"; VV[n] = pr; RR[n] = "-"; PD[n] = kp; UU[n] = "-"
       SV[n] = sv; TU[n] = tu; IDN[n] = tg; OP[n] = op; PA[n] = pa; WY[n] = w
@@ -3903,6 +3916,53 @@ t_denied_an_answered_refusal_names_its_kernel_path() {
   case "$_o" in *"other[kernel]"*|*"no answer["*|*"kernel refusal(s) with no privacy check"*) t_fail "the kernel line counted as its own: '$_o'"; return ;; esac
   case "$_o" in *"3 refused check(s) from 2 program(s)"*) t_pass ;; *) t_fail "summary: '$_o'" ;; esac
 }
+# A later "<N> duplicate reports for System Policy: ..." line belongs to the
+# earlier refusal of the same pid, operation and path -- answered or
+# no-answer -- not to another macOS protection ("other[kernel]"). Real case
+# (task M, horse 2026-12-23 13:22): ls(72728) denied SystemPolicyAllFiles on
+# /Users/me/Library/Mail, then ~3 s later "3 duplicate reports for System
+# Policy: ls(72728) deny(1) file-read-data /Users/me/Library/Mail" showed up
+# in -V as other[kernel] beside the denied row. Also covers a later duplicate
+# of a no-answer refusal (merges into 4x), an unrelated failure right before
+# a duplicate (must not hijack it), and duplicates that differ in pid,
+# operation or path (stay other[kernel]).
+t_denied_a_duplicate_report_belongs_to_its_refusal() {
+  _v="[com.apple.sandbox.reporting:violation]"
+  _sb="tcc_server_message_request_authorization(kTCCServiceSystemPolicySysAdminFiles) failed: Error Domain=kTCCErrorDomain Code=2 \"missing 'auth_value' in reply message\" UserInfo={NSDescription=missing 'auth_value' in reply message}"
+  { t_check 191 72728.1 "$SERVICE" /bin/ls /bin/ls 0 13:22:25 72728 -
+    printf '%s\n' \
+      "2026-10-25 13:22:25.105 E  kernel[0:2d10ca0] $_v System Policy: ls(72728) deny(1) file-read-data /Users/me/Library/Mail" \
+      "2026-10-25 13:22:28.105 E  kernel[0:2d10ca0] $_v 3 duplicate reports for System Policy: ls(72728) deny(1) file-read-data /Users/me/Library/Mail"
+    t_check 191 72729.1 "$SERVICE" /usr/bin/head /usr/bin/head 0 13:22:29 72729 -
+    printf '%s\n' \
+      "2026-10-25 13:22:29.105 E  kernel[0:2d10ca0] $_v System Policy: head(72729) deny(1) file-read-data /Library/Application Support/com.apple.TCC/TCC.db" \
+      "2026-10-25 13:22:32.000 E  sandboxd[186:2c9d550] $_sb" \
+      "2026-10-25 13:22:32.105 E  kernel[0:2d10ca0] $_v 2 duplicate reports for System Policy: head(72729) deny(1) file-read-data /Library/Application Support/com.apple.TCC/TCC.db" \
+      "2026-10-25 13:22:34.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] one instance of XPC forwardMessage error: Connection invalid. (service=kTCCServiceSystemPolicyDesktopFolder, requestor=com.apple.sandboxd, target_pid=72730, target_id=com.apple.ls, auid=0)" \
+      "2026-10-25 13:22:34.105 E  kernel[0:2d10ca0] $_v System Policy: ls(72730) deny(1) file-read-data /Users/me/Desktop" \
+      "2026-10-25 13:22:37.105 E  kernel[0:2d10ca0] $_v 3 duplicate reports for System Policy: ls(72730) deny(1) file-read-data /Users/me/Desktop"
+  } | sed 's/^2026-10-25 /2026-12-23 /' > "$T_DIR/tccd.log"
+  _o=$(VRB=1 cmd_denied 2>&1)
+  case "$_o" in *"other[kernel]"*|*"kernel refusal(s) with no privacy check"*) t_fail "duplicate listed as other[kernel]: '$_o'"; return ;; esac
+  case "$_o" in *"SystemPolicySysAdminFiles"*) t_fail "unrelated failure hijacked duplicate: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^/bin/ls ')" in *"SystemPolicyAllFiles"*"denied[0] reason[5]"*" 1x "*"pid 72728"*"file-read-data /Users/me/Library/Mail -> "*) ;; *) t_fail "answered ls row: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^/usr/bin/head ')" in *"SystemPolicyAllFiles"*"denied[0] reason[5]"*" 1x "*"pid 72729"*"file-read-data /Library/Application Support/com.apple.TCC/TCC.db -> "*) ;; *) t_fail "answered head row: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^ls ')" in *"SystemPolicyDesktopFolder"*"no answer[Connection invalid]"*" 4x  first 2026-12-23 13:22:34  last 2026-12-23 13:22:37"*"file-read-data /Users/me/Desktop -> "*) ;; *) t_fail "noanswer row: '$_o'"; return ;; esac
+  case "$_o" in *"6 refused check(s) from 3 program(s)"*) ;; *) t_fail "summary: '$_o'"; return ;; esac
+  # Different pid, different operation, or different path stays other[kernel]
+  { t_check 191 72728.1 "$SERVICE" /bin/ls /bin/ls 0 13:22:25 72728 -
+    printf '%s\n' \
+      "2026-10-25 13:22:25.105 E  kernel[0:2d10ca0] $_v System Policy: ls(72728) deny(1) file-read-data /Users/me/Library/Mail" \
+      "2026-10-25 13:22:28.105 E  kernel[0:2d10ca0] $_v 2 duplicate reports for System Policy: ls(72799) deny(1) file-read-data /Users/me/Library/Mail" \
+      "2026-10-25 13:22:29.105 E  kernel[0:2d10ca0] $_v 2 duplicate reports for System Policy: ls(72728) deny(1) file-write-data /Users/me/Library/Mail" \
+      "2026-10-25 13:22:30.105 E  kernel[0:2d10ca0] $_v 2 duplicate reports for System Policy: ls(72728) deny(1) file-read-data /Users/me/Other"
+  } | sed 's/^2026-10-25 /2026-12-23 /' > "$T_DIR/tccd.log"
+  _o=$(VRB=1 cmd_denied 2>&1)
+  case "$_o" in *"ls "*"other[kernel]"*" 2x "*"file-read-data /Users/me/Library/Mail -> no tccd or sandboxd failure"*) ;; *) t_fail "different pid: '$_o'"; return ;; esac
+  case "$_o" in *"ls "*"other[kernel]"*" 2x "*"file-write-data /Users/me/Library/Mail -> no tccd or sandboxd failure"*) ;; *) t_fail "different op: '$_o'"; return ;; esac
+  case "$_o" in *"ls "*"other[kernel]"*" 2x "*"file-read-data /Users/me/Other -> no tccd or sandboxd failure"*) ;; *) t_fail "different path: '$_o'"; return ;; esac
+  case "$_o" in *"; 6 kernel refusal(s) with no privacy check (-V)"*) t_pass ;; *) t_fail "other[kernel] count: '$_o'" ;; esac
+}
 # DENIED_IGNORE: the programs named (globs, any case, as program, via or
 # from) are left out -- counted, shown with -V, gone with -Q -- and nothing
 # else is.
@@ -4815,7 +4875,7 @@ run_list() {
     t_denied_selects_the_services t_denied_takes_a_program_by_name_or_path t_denied_reports_without_the_grants \
     t_denied_reports_a_refusal_tccd_never_answered t_denied_a_no_answer_from_a_launcher_asks_for_no_launcher t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher t_denied_a_no_answer_for_apples_own_says_so t_denied_a_no_answer_for_an_app_names_it t_denied_a_no_answer_for_a_cut_bundle_id_names_its_app t_denied_a_no_answer_from_a_running_shell_names_its_job t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second \
     t_denied_service_part_leaves_out_an_unknown_service t_denied_since_reads_from_a_local_time t_denied_until_ends_a_since_window \
-    t_denied_counts_kernel_refusals_with_no_privacy_check t_denied_tells_an_app_from_a_job t_denied_an_answered_refusal_names_its_kernel_path t_denied_ignore_leaves_out_the_programs_named t_denied_leaves_homebrews_sandbox_out \
+    t_denied_counts_kernel_refusals_with_no_privacy_check t_denied_tells_an_app_from_a_job t_denied_an_answered_refusal_names_its_kernel_path t_denied_a_duplicate_report_belongs_to_its_refusal t_denied_ignore_leaves_out_the_programs_named t_denied_leaves_homebrews_sandbox_out \
     t_denied_streams_without_spooling_log t_startup_cleans_stale_work_and_keeps_live \
                 t_add_takes_a_file_the_screen_user_reads_through_a_group \
                 t_launcher_is_readable_and_run_by_root_only \
