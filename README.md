@@ -400,6 +400,23 @@ its default (skipped without perl).
 
 ## Learned
 
+### 2026-12-23 13:53  #FROM:log show around 81 blocked reads per Mac, as a root launchd job without a grant (macOS 26.5.1, macOS 26.7.1 and macOS 27.0)
+
+81 blocked reads (rc 1) per host under one `/bin/dash` launchd job: 15 spaced `head`/`ls` (TCC.db,
+`Library/Mail`, `Desktop`), 60 burst `head` of TCC.db at once, 1 final `head`, and 5 `env test -r`
+(`access(2)`) of TCC.db, plus a 24h log check.
+
+- macOS 26.7.1 and macOS 27.0: 0 kernel `System Policy:` lines for all 81 reads, and 0 in the last
+  24h. `test -r` logged `tccd` `SystemPolicyAllFiles denied[0]` (`via /bin/test`) on both.
+- macOS 26.5.1: 76 of 76 `open(2)` reads (`head`/`ls`, including all 60 in the burst) got a kernel
+  `System Policy:` line, but 0 of 5 `access(2)` checks (`test -r`) did -- even between kernel lines
+  6 s before and 6 s after. Under one responsible `/bin/dash`, `tccd` answered only twice while the
+  kernel cached the denial across child processes.
+
+For my-fda: even between kernel lines, the absence of a kernel line does not prove no file check
+was blocked (`access(2)` leaves a `tccd` refusal and no kernel line on 26.5.1), and on 26.7.1 and
+27.0 kernel lines do not appear at all.
+
 ### 2026-12-23 13:20  #FROM:log show around four blocked reads, as root launchd jobs without a grant (macOS 26.5.1 25F80 and macOS 27.0 26A428)
 
 The reads, each `Operation not permitted`: `head` of the system TCC.db (once, then three times in one
