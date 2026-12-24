@@ -1048,8 +1048,8 @@ guide_wait() {
     read -r _x < "$TTY"
   else
     # No terminal: what is counted next is counted NOW, before anyone could
-    # take a grant away. my-rollout runs a step without one (ada 2026-12-08
-    # 22:09: step f77efe counted "remaining 1" in the same second).
+    # take a grant away. An unattended run has no terminal (observed 2026-12-08
+    # 22:09: counted "remaining 1" in the same second).
     NO_WAIT="; not waited for: no terminal ($TTY) -- run it where someone can press Return (a rollout step: step_on_terminal $US ...)"
     say "    > nobody to wait for: no terminal ($TTY) -- what is left is counted now"
   fi
@@ -1977,10 +1977,10 @@ window_start() { # --start <TIME> [--end <TIME>] | --last <LAST>
 # window: tccd answers checks all the time on a running Mac, so a first
 # answer that came over an hour after the window began is where the log's
 # tccd lines begin -- they can be gone within hours while the store keeps
-# other lines of the same day (horse, no reboot: README, Learned) -- or where
-# the Mac came on. Either way, what was refused before it cannot be told.
+# other lines of the same day (macOS 26.5.1, no reboot: README, Learned) -- or
+# where the Mac came on. Either way, what was refused before it cannot be told.
 # Prints the note for the summary, or nothing.
-# horse, 2026-12-16 23:22: a 30d look read 2 answers, the first 23:18:05,
+# Observed 2026-12-16 23:22: a 30d look read 2 answers, the first 23:18:05,
 # and said "nothing refused in the last 30d" -- its own run had read a
 # refusal at 13:59:30.
 log_reach() { # <window start, epoch> <the counts: [tccd answers read: N, the first YYYY-MM-DD HH:MM:SS...]>
@@ -2434,7 +2434,7 @@ launcher_of() { # <NAME>
   launcher_find "$1" || err 00117 "no launcher '$1' ($(launcher_path "$1")) -- $US status lists them"
 }
 
-# For a caller (my-ai decides by it whether a launcher must be rebuilt): one
+# For a caller (deciding whether a launcher must be rebuilt): one
 # line, the launcher's path TAB the user it runs its target as -- root when
 # built without --user; nothing and rc 1 when there is none. It reads the
 # file only, so it needs no root where the file is readable (755).
@@ -3110,7 +3110,8 @@ t_cleanup_go_takes_only_the_gone() {
   t_grant 1 "$T_DIR/bin/tool"; t_grant 0 com.known.app; t_grant 0 com.apple.sshd-keygen-wrapper; t_grant 1 /bin/sh
   _o=$(cmd_cleanup go 2>&1)
   _left=$("$c_sqlite3" "$TCC_DB" "select client from access order by client;" | tr '\n' ' ')
-  if [ "$_left" = "/bin/sh $T_DIR/bin/tool com.apple.sshd-keygen-wrapper com.known.app " ] \
+  _want=$(printf '%s\n' "/bin/sh" "$T_DIR/bin/tool" "com.apple.sshd-keygen-wrapper" "com.known.app" | LC_ALL=C sort | tr '\n' ' ')
+  if [ "$_left" = "$_want" ] \
      && case "$_o" in *"cleaned up 2 of 2 GONE grant(s) [tccutil 0, sqlite 2, by hand 0, stay 0; remaining 0]"*) true ;; *) false ;; esac
   then t_pass; else t_fail "left '$_left', '$_o'"; fi
 }
@@ -3160,7 +3161,7 @@ t_add_already_granted_opens_nothing() {
   then t_pass; else t_fail "'$_o'"; fi
 }
 # list --service: the grants of other TCC services, such as App Management
-# (horse 2026-11-13: a step could not see my-fda-my-system-update ON there).
+# (observed 2026-11-13: a check could not see a launcher ON there).
 # A service column then names each row's service; the same client under two
 # services gets two IDs; a part of the name matches as denied --service does
 # (any case); without --service, list is Full Disk Access as before.
@@ -3181,34 +3182,34 @@ t_list_service_shows_other_services_grants() {
   if [ "$_n" = "2" ]; then t_pass; else t_fail "one client, two services: $_n ID(s) in '$_a'"; fi
 }
 # list --service reads every user's TCC.db too: App Management is kept per
-# user (horse 2026-11-13: my-fda-my-system-update ON only in me's db, the
+# user (observed 2026-11-13: a launcher ON only in the console user's db, the
 # system db with no AppBundles row at all). A column names whose db a row is
 # from; plain list stays the system db's Full Disk Access, with no such
 # column; a user db that cannot be read is an error, never skipped.
 t_list_service_reads_each_users_tcc_db() {
-  _udb="$USERS_DIR/me/Library/Application Support/com.apple.TCC"
-  mkdir -p -- "$_udb" "$USERS_DIR/do"
+  _udb="$USERS_DIR/alice/Library/Application Support/com.apple.TCC"
+  mkdir -p -- "$_udb" "$USERS_DIR/bob"
   "$c_sqlite3" "$_udb/TCC.db" "create table access (service text, client text, client_type integer, auth_value integer, last_modified integer, indirect_object_identifier text default 'UNUSED', primary key (service, client, client_type, indirect_object_identifier));"
   "$c_sqlite3" "$_udb/TCC.db" "insert into access (service, client, client_type, auth_value, last_modified) values ('kTCCServiceSystemPolicyAppBundles', '$T_DIR/bin/tool', 1, 2, 1790000000);"
   t_grant 1 "$T_DIR/bin/tool"
   _d=$(QUIET=1 cmd_list)
   case "$_d" in *AppBundles*|*" system "*) t_fail "default: '$_d'"; return ;; esac
   _o=$( (SERVICE_SEL=appbundles; QUIET=1; cmd_list) 2>&1)
-  case "$_o" in *"/bin/tool "*"SystemPolicyAppBundles  me "*"allowed[2]"*) ;; *) t_fail "user db: '$_o'"; return ;; esac
+  case "$_o" in *"/bin/tool "*"SystemPolicyAppBundles  alice "*"allowed[2]"*) ;; *) t_fail "user db: '$_o'"; return ;; esac
   _a=$( (SERVICE_SEL=all; QUIET=1; cmd_list) 2>&1)
   case "$_a" in *"SystemPolicyAllFiles    system "*) ;; *) t_fail "all: '$_a'"; return ;; esac
   printf 'not a database\n' > "$_udb/TCC.db"
   _o=$( (SERVICE_SEL=appbundles; QUIET=1; cmd_list) 2>&1); _rc=$?
   case "$_rc|$_o" in 1"|ERROR "*"$_udb/TCC.db"*) t_pass ;; *) t_fail "broken user db: rc $_rc '$_o'" ;; esac
 }
-# A user's TCC.db that cannot be looked at is not a missing one: ada (macOS
-# 27, 2026-11-14) showed App Management ON while every check of me's TCC.db
+# A user's TCC.db that cannot be looked at is not a missing one: macOS 27
+# (2026-11-14) showed App Management ON while every check of the user's TCC.db
 # answered "not there" -- `[ -e ]` reads "may not look" (EPERM) as absent, and
 # a missing row then reads as OFF. A folder on the way that cannot be searched
 # must be an error; a home with no Library at all is simply skipped.
 t_list_service_tells_a_hidden_user_db_from_a_missing_one() {
-  _udb="$USERS_DIR/me/Library/Application Support/com.apple.TCC"
-  mkdir -p -- "$_udb" "$USERS_DIR/do"
+  _udb="$USERS_DIR/alice/Library/Application Support/com.apple.TCC"
+  mkdir -p -- "$_udb" "$USERS_DIR/bob"
   : > "$_udb/TCC.db"
   chmod 000 "$_udb"
   _o=$( (SERVICE_SEL=appbundles; QUIET=1; cmd_list) 2>&1); _rc=$?
@@ -3276,7 +3277,7 @@ t_denied_says_what_to_do_from_the_grant() {
   case "$_o" in *"com.test.app "*"no grant (an app)"*) ;; *) t_fail "app: '$_o'"; return ;; esac
   case "$_o" in *"rsync "*"Homebrew: "*"give its job a launcher"*) t_pass ;; *) t_fail "cellar: '$_o'" ;; esac
 }
-# ada, 2026-12-09 18:45:05: the system tccd refused Full Disk Access to
+# Observed 2026-12-09 18:45:05: the system tccd refused Full Disk Access to
 # org.python.python -- Homebrew's Python.app -- via git, from no parent macOS
 # names, and its row was switched off. Read as an app, it was told "switch it
 # on there", which gives every Python script on the machine full disk access.
@@ -3295,9 +3296,9 @@ t_denied_none_says_so_with_the_count() {
   if [ "$_o" = " >>> tccd's checks in the system log of the last 1d (services kTCCServiceSystemPolicy*) -- a long window takes a while
 nothing refused in the last 1d (services kTCCServiceSystemPolicy*) [tccd answers read: 1, the first 2026-10-25 10:01:30]" ]; then t_pass; else t_fail "got '$_o'"; fi
 }
-# ada, 2026-12-09 22:58: the log gave only its header for 18:40-18:50 --
-# ada had rebooted at 22:06 and its Default lines from before were gone --
-# and denied said "nothing refused", while ada's run of 18:45 had read
+# Observed 2026-12-09 22:58: the log gave only its header for 18:40-18:50 --
+# the Mac had rebooted at 22:06 and its Default lines from before were gone --
+# and denied said "nothing refused", while a run at 18:45 had read
 # org.python.python refused in that very window.
 t_denied_without_a_tccd_answer_does_not_claim_nothing_refused() {
   printf '%s\n' "Timestamp               Ty Process[PID:TID]" > "$T_DIR/tccd.log"
@@ -3305,10 +3306,10 @@ t_denied_without_a_tccd_answer_does_not_claim_nothing_refused() {
   case "$_o" in *"nothing refused"*) t_fail "claims nothing refused: '$_o'"; return ;; esac
   case "$_o" in *"no tccd answer from 2026-12-09 18:40:00 to 2026-12-09 18:50:00 (every service) -- the log no longer holds tccd's lines from then (tccd answers all the time): what was refused cannot be told") t_pass ;; *) t_fail "got '$_o'" ;; esac
 }
-# horse, 2026-12-16 23:22, as root: 'my-fda denied
+# Observed 2026-12-16 23:22, as root: 'my-fda denied
 # com.surteesstudios.Bartender 30d -V' said 'nothing refused in the last 30d
 # (...) [tccd answers read: 2, the first 2026-12-16 23:18:05]' -- the log's
-# tccd lines began minutes before, and horse's own run had read Bartender
+# tccd lines began minutes before, and an earlier run had read Bartender
 # refused at 13:59:30. The log starting minutes ago, for a LAST, a --since,
 # boot; and one starting within the hour, which says nothing.
 t_denied_says_how_far_back_the_log_reaches() {
@@ -3436,7 +3437,7 @@ t_denied_a_probe_needs_the_very_next_allowed_request_of_that_process() {
   case "$_o" in *"SystemPolicyAllFiles  "*"denied[0] reason[5]"*"tccd system[0]"*) ;; *) t_fail "narrower refused, Full Disk Access: '$_o'"; return ;; esac
   case "$_o" in *"SystemPolicyRemovableVolumes  denied[0] reason[2]  tccd tester[1001]"*) t_pass ;; *) t_fail "narrower refused: '$_o'" ;; esac
 }
-# 2026-12-07 20:53:29 on macado: node ran rsync, the system tccd said Full
+# Observed 2026-12-07 20:53:29: node ran rsync, the system tccd said Full
 # Disk Access 0, and the caller's very next request (sandboxd 174, sequence
 # 2839) was the Downloads folder -- which macOS ASKED the user about, and
 # uid 1001's tccd allowed 2.3 s later, when the user clicked: a probe as
@@ -3478,7 +3479,7 @@ t_denied_a_probe_the_user_was_asked_about_is_no_refusal() {
   done
   t_pass
 }
-# tccd's answer with no request lines for it (macado, 2026-11-12 14:13:29):
+# tccd's answer with no request lines for it (observed 2026-11-12 14:13:29):
 # a refusal of nothing it can name, so nothing to act on -- left out like a
 # probe, counted, shown with -V: no empty pane pointer, the tccd and msgID
 # instead. -Q prints nothing for it. Beside it, a whole check, listed as before.
@@ -3492,7 +3493,7 @@ t_denied_an_answer_without_its_request_says_so() {
   case "$_o" in *"Privacy & Security > "[!A-Z]*|*"Privacy & Security > "|*"Privacy & Security >") t_fail "an empty pane pointer: '$_o'"; return ;; esac
   case "$_o" in *"denied[0] reason[12]"*"tccd's request is not in the log (tccd[192:311.77]): program and service unknown, nothing to act on"*) t_pass ;; *) t_fail "-V: '$_o'" ;; esac
 }
-# tccd's subject and answer with no request or context lines (macado,
+# tccd's subject and answer with no request or context lines (observed
 # 2026-11-12 17:19:12, mediaanalysisd): the program is known, the service
 # is not -- no pane pointer built from it, the tccd and msgID instead; alone,
 # "nothing refused", and -Q, which a daemon counts rows of, prints nothing.
@@ -3509,7 +3510,7 @@ t_denied_a_subject_without_its_request_says_so() {
   case "$_o" in *"mediaanalysisd"*"other[1] reason[5]"*"tccd's request is not in the log (tccd[192:311.78]): service unknown, nothing to act on"*) t_pass ;; *) t_fail "-V: '$_o'" ;; esac
 }
 # An Apple app's widget with its subject and attribution but no request or
-# context lines (macado, 2026-11-12 17:49:40, com.apple.iCal via
+# context lines (observed 2026-11-12 17:49:40, com.apple.iCal via
 # CalendarWidgetExtension): service unknown, so nothing to act on either --
 # not listed by default nor under -Q, counted, shown with -V.
 t_denied_an_attributed_answer_without_its_request_is_not_listed() {
@@ -3595,31 +3596,31 @@ t_real_noanswer() {
     "2026-11-11 00:09:02.096 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: touch(4717) deny(1) file-write-create /private/etc/postfix/.probe"
 }
 # tccd could not answer a check whose responsible process is already a my-fda
-# launcher (ada 2026-11-13 11:21:39, diskutil from my-fda-my-rollout): the
+# launcher (observed 2026-11-13 11:21:39, diskutil from a launcher): the
 # hint must not send the reader to build one.
 t_denied_a_no_answer_from_a_launcher_asks_for_no_launcher() {
   printf '%s\n' \
-    "2026-11-13 11:21:39.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] one instance of XPC forwardMessage error: Connection invalid. (service=kTCCServiceSystemPolicyAllFiles, requestor=com.apple.sandboxd, target_pid=77260, target_id=my-fda-my-rollout, auid=0)" \
+    "2026-11-13 11:21:39.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] one instance of XPC forwardMessage error: Connection invalid. (service=kTCCServiceSystemPolicyAllFiles, requestor=com.apple.sandboxd, target_pid=77260, target_id=my-fda-backup, auid=0)" \
     "2026-11-13 11:21:39.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: diskutil(4717) deny(1) file-ioctl path:/dev/rdisk0" \
     > "$T_DIR/tccd.log"
   _o=$(cmd_denied 2>&1)
-  case "$_o" in *"from my-fda-my-rollout[77260]"*) ;; *) t_fail "row: '$_o'"; return ;; esac
+  case "$_o" in *"from my-fda-backup[77260]"*) ;; *) t_fail "row: '$_o'"; return ;; esac
   case "$_o" in *"tccd could not answer"*"($US create)"*) t_fail "asks for a launcher: '$_o'"; return ;; esac
   case "$_o" in *"tccd could not answer"*"already a my-fda launcher"*) t_pass ;; *) t_fail "hint: '$_o'" ;; esac
 }
 # tccd could not answer, and nothing names the job: the responsible process is
 # unknown (from -) or only the shell every script runs in (com.apple.sh) --
-# locate.updatedb's find at 03:15 on ada, macado and horse (2026-11-14). A
+# locate.updatedb's find at 03:15 (observed 2026-11-14). A
 # launcher for the shell would be a grant to every script: no launcher advice.
 t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher() {
   printf '%s\n' \
     "2026-11-14 03:15:34.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] one instance of XPC forwardMessage error: Connection invalid. (service=kTCCServiceSystemPolicyDesktopFolder, requestor=com.apple.sandboxd, target_pid=87096, target_id=com.apple.sh, auid=0)" \
-    "2026-11-14 03:15:34.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: find(87100) deny(1) file-read-data /Users/2watch/Desktop" \
+    "2026-11-14 03:15:34.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: find(87100) deny(1) file-read-data /Users/bob/Desktop" \
     "2026-11-14 03:17:55.200 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicyDesktopFolder) failed: Error Domain=kTCCErrorDomain Code=2 \"missing 'auth_value' in reply message\" UserInfo={NSDescription=missing 'auth_value' in reply message}" \
     "2026-11-14 03:17:55.201 E  kernel[0:2d10cb0] [com.apple.sandbox.reporting:violation] System Policy: find(87200) deny(1) file-read-data /Users/admin/Desktop" \
     > "$T_DIR/tccd.log"
   _o=$(cmd_denied 2>&1)
-  case "$_o" in *"from com.apple.sh[87096]"*"/Users/2watch/Desktop"*) ;; *) t_fail "row, shell: '$_o'"; return ;; esac
+  case "$_o" in *"from com.apple.sh[87096]"*"/Users/bob/Desktop"*) ;; *) t_fail "row, shell: '$_o'"; return ;; esac
   case "$_o" in *"from -"*"/Users/admin/Desktop"*) ;; *) t_fail "row, no parent: '$_o'"; return ;; esac
   case "$_o" in *"($US create)"*) t_fail "asks for a launcher: '$_o'"; return ;; esac
   _n=$(printf '%s\n' "$_o" | awk '/tccd could not answer, and nothing names the job behind it/ && /denied --catch/ { n++ } END { print n+0 }')
@@ -3627,11 +3628,11 @@ t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher() {
 }
 # A check tccd could not answer that names an Apple service (com.apple.*
 # other than a shell: GamePolicyAgent from com.apple.CrashReporter, mds from
-# XprotectFramework.PluginService), Apple's XProtectRemediator* (macado
+# XprotectFramework.PluginService), Apple's XProtectRemediator* (observed
 # 2026-11-25 10:28:54), or an Apple system daemon/agent launched by a plist in
-# SYS_LAUNCHD_DIRS (macado 2026-12-02 22:46:49: UserEventAgent via sandboxd,
+# SYS_LAUNCHD_DIRS (observed 2026-12-02 22:46:49: UserEventAgent via sandboxd,
 # syspolicyd with empty target_id/target_pid; mobileassetd, its service '?'
-# from two failures in its second: task M) is Apple's own, not a job to
+# from two failures in its second) is Apple's own, not a job to
 # catch or build a launcher for; a shell (com.apple.sh) or a non-Apple tool
 # with empty target_id/target_pid stays unnamed.
 t_denied_a_no_answer_for_apples_own_says_so() {
@@ -3650,7 +3651,7 @@ t_denied_a_no_answer_for_apples_own_says_so() {
     > "$T_DIR/sys-launchd/com.apple.mobileassetd.plist"
   printf '%s\n' \
     "2026-11-22 01:02:28.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] one instance of XPC forwardMessage error: Connection invalid. (service=kTCCServiceSystemPolicyDesktopFolder, requestor=com.apple.sandboxd, target_pid=75638, target_id=com.apple.CrashReporter, auid=0)" \
-    "2026-11-22 01:02:28.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: GamePolicyAgent(75640) deny(1) file-read-data /Users/me/Desktop" \
+    "2026-11-22 01:02:28.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: GamePolicyAgent(75640) deny(1) file-read-data /Users/alice/Desktop" \
     "2026-11-25 10:28:54.200 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicySysAdminFiles) failed: Error Domain=kTCCErrorDomain Code=2 \"missing 'auth_value' in reply message\" UserInfo={NSDescription=missing 'auth_value' in reply message}" \
     "2026-11-25 10:28:54.201 E  kernel[0:2d10cb0] [com.apple.sandbox.reporting:violation] System Policy: XProtectRemediatorPirrit(88100) deny(1) file-read-metadata /Library/Caches/com.apple.amsengagementd.classicdatavault" \
     "2026-12-02 22:46:49.100 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicyAllFiles) failed: Error Domain=kTCCErrorDomain Code=2 \"missing 'auth_value' in reply message\" UserInfo={NSDescription=missing 'auth_value' in reply message}" \
@@ -3662,52 +3663,52 @@ t_denied_a_no_answer_for_apples_own_says_so() {
     "2026-12-02 22:46:52.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] one instance of XPC forwardMessage error: Connection invalid. (service=kTCCServiceSystemPolicyAllFiles, requestor=com.apple.sandboxd, target_pid=, target_id=, auid=0)" \
     "2026-12-02 22:46:52.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: touch(510) deny(1) file-write-create /private/etc/x" \
     "2026-11-14 03:15:34.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] one instance of XPC forwardMessage error: Connection invalid. (service=kTCCServiceSystemPolicyDesktopFolder, requestor=com.apple.sandboxd, target_pid=87096, target_id=com.apple.sh, auid=0)" \
-    "2026-11-14 03:15:34.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: find(87100) deny(1) file-read-data /Users/2watch/Desktop" \
+    "2026-11-14 03:15:34.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: find(87100) deny(1) file-read-data /Users/bob/Desktop" \
     > "$T_DIR/tccd.log"
   _o=$(cmd_denied 2>&1)
   case "$(printf '%s\n' "$_o" | grep -E '^(GamePolicyAgent|XProtectRemediatorPirrit|UserEventAgent|syspolicyd|mobileassetd) ')" in
     *"($US create)"*|*"denied --catch"*|*"from []"*) t_fail "wrong hint: '$_o'"; return ;;
   esac
-  case "$(printf '%s\n' "$_o" | grep '^mobileassetd ')" in "mobileassetd "*" ? "*" no answer[missing 'auth_value' in reply message]"*"from - "*"Apple's own"*) ;; *) t_fail "task M, mobileassetd: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^mobileassetd ')" in "mobileassetd "*" ? "*" no answer[missing 'auth_value' in reply message]"*"from - "*"Apple's own"*) ;; *) t_fail "mobileassetd: '$_o'"; return ;; esac
   case "$(printf '%s\n' "$_o" | grep '^find ')" in *"from com.apple.sh[87096]"*"denied --catch"*) ;; *) t_fail "shell dropped: '$_o'"; return ;; esac
   case "$(printf '%s\n' "$_o" | grep '^touch ')" in *"from -"*"denied --catch"*) ;; *) t_fail "empty target: '$_o'"; return ;; esac
   _n=$(printf '%s\n' "$_o" | awk "/Apple's own, no grant: macOS refuses it routinely/ { n++ } END { print n+0 }")
   if [ "$_n" = "5" ]; then t_pass; else t_fail "Apple's own on $_n of 5 rows: '$_o'"; fi
 }
 # A check tccd could not answer whose program is an app's executable names the
-# app, and the hint is the pane -- never "nothing names the job" (task J, macado
+# app, and the hint is the pane -- never "nothing names the job" (observed
 # 2026-12-17 18:31:19: JavaApplicationStub, DbSchema.app's, file-write-unlink
 # /Users/admin/Desktop/DbSchema, missing 'auth_value', service '?', from -). One
 # stub carried by two apps names both; an app in a user's ~/Applications, one
 # folder below, is found too; a program no app carries stays unnamed.
 t_denied_a_no_answer_for_an_app_names_it() {
   mkdir -p "$T_DIR/apps/DbSchema.app/Contents/MacOS" "$T_DIR/apps/Vendor/Other.app/Contents/MacOS" \
-    "$USERS_DIR/admin/Applications/Tools/Mine.app/Contents/MacOS"
+    "$USERS_DIR/admin/Applications/Tools/Custom.app/Contents/MacOS"
   : > "$T_DIR/apps/DbSchema.app/Contents/MacOS/JavaApplicationStub"
   : > "$T_DIR/apps/Vendor/Other.app/Contents/MacOS/JavaApplicationStub"
-  : > "$USERS_DIR/admin/Applications/Tools/Mine.app/Contents/MacOS/MineTool"
+  : > "$USERS_DIR/admin/Applications/Tools/Custom.app/Contents/MacOS/CustomTool"
   _sb="failed: Error Domain=kTCCErrorDomain Code=2 \"missing 'auth_value' in reply message\" UserInfo={NSDescription=missing 'auth_value' in reply message}"
   printf '%s\n' \
     "2026-12-17 18:31:19.100 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicyAllFiles) $_sb" \
     "2026-12-17 18:31:19.200 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicyDesktopFolder) $_sb" \
     "2026-12-17 18:31:19.201 E  kernel[0:2d10cb0] [com.apple.sandbox.reporting:violation] System Policy: JavaApplicationStub(4321) deny(1) file-write-unlink /Users/admin/Desktop/DbSchema" \
     "2026-12-17 18:40:00.100 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicyDesktopFolder) $_sb" \
-    "2026-12-17 18:40:00.101 E  kernel[0:2d10cb0] [com.apple.sandbox.reporting:violation] System Policy: MineTool(4400) deny(1) file-read-data /Users/admin/Desktop" \
+    "2026-12-17 18:40:00.101 E  kernel[0:2d10cb0] [com.apple.sandbox.reporting:violation] System Policy: CustomTool(4400) deny(1) file-read-data /Users/admin/Desktop" \
     "2026-12-17 18:50:00.100 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicyDesktopFolder) $_sb" \
     "2026-12-17 18:50:00.101 E  kernel[0:2d10cb0] [com.apple.sandbox.reporting:violation] System Policy: find(4500) deny(1) file-read-data /Users/admin/Desktop" \
     > "$T_DIR/tccd.log"
   _o=$(cmd_denied 2>&1)
   case "$(printf '%s\n' "$_o" | grep '^JavaApplicationStub ')" in
     "JavaApplicationStub "*" ? "*" no answer[missing 'auth_value' in reply message]"*"from - "*"file-write-unlink /Users/admin/Desktop/DbSchema -> tccd could not answer, so macOS never asked about this app ($T_DIR/apps/DbSchema.app, $T_DIR/apps/Vendor/Other.app): Full Disk Access grants it ($US add <one of them> -- every protected file), or leave it refused for good: add JavaApplicationStub to DENIED_IGNORE in my-fda.conf (a rollout step)") ;;
-    *) t_fail "task J, JavaApplicationStub: '$_o'"; return ;;
+    *) t_fail "JavaApplicationStub: '$_o'"; return ;;
   esac
-  case "$(printf '%s\n' "$_o" | grep '^MineTool ')" in *"never asked about this app ($USERS_DIR/admin/Applications/Tools/Mine.app): Full Disk Access grants it ($US add $USERS_DIR/admin/Applications/Tools/Mine.app -- every"*) ;; *) t_fail "a user's Applications: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^CustomTool ')" in *"never asked about this app ($USERS_DIR/admin/Applications/Tools/Custom.app): Full Disk Access grants it ($US add $USERS_DIR/admin/Applications/Tools/Custom.app -- every"*) ;; *) t_fail "a user's Applications: '$_o'"; return ;; esac
   case "$(printf '%s\n' "$_o" | grep '^find ')" in *"nothing names the job behind it"*"denied --catch"*) ;; *) t_fail "no app: '$_o'"; return ;; esac
   case "$_o" in *"($US create)"*) t_fail "asks for a launcher: '$_o'" ;; *) t_pass ;; esac
 }
 # A check tccd could not answer whose program is an app's bundle id cut to 32
 # characters (the kernel's process name) names the app whose id it begins, and
-# the hint is the app's -- never "nothing names the job" (task N, horse
+# the hint is the app's -- never "nothing names the job" (observed
 # 2026-12-19 15:42:55: com.daisydiskapp.DaisyDiskStandA, DaisyDisk.app's
 # com.daisydiskapp.DaisyDiskStandAlone, file-read-data in /Users/admin/Library,
 # no answer[Connection invalid.], service '?', from -; the tccd line is
@@ -3731,21 +3732,21 @@ t_denied_a_no_answer_for_a_cut_bundle_id_names_its_app() {
   _app="$T_DIR/apps/DaisyDisk.app"
   case "$(printf '%s\n' "$_o" | grep '^com.daisydiskapp.DaisyDiskStandA .*Mobile Documents')" in
     "com.daisydiskapp.DaisyDiskStandA "*" ? "*" no answer[Connection invalid.]"*"from - "*"file-read-data /Users/admin/Library/Mobile Documents -> tccd could not answer, so macOS never asked about this app ($_app; its id com.daisydiskapp.DaisyDiskStandAlone, cut to 32 characters in the log): Full Disk Access grants it ($US add $_app -- every protected file), or leave it refused for good: add com.daisydiskapp.DaisyDiskStandA to DENIED_IGNORE in my-fda.conf (a rollout step)") ;;
-    *) t_fail "task N, DaisyDisk: '$_o'"; return ;;
+    *) t_fail "DaisyDisk: '$_o'"; return ;;
   esac
   case "$(printf '%s\n' "$_o" | grep '^com.daisydiskapp.DaisyDiskStandA .*group.com.apple.notes')" in *"never asked about this app ($_app;"*) ;; *) t_fail "second path: '$_o'"; return ;; esac
   case "$(printf '%s\n' "$_o" | grep '^com.daisydiskapp ')" in *"nothing names the job behind it"*"denied --catch"*) t_pass ;; *) t_fail "a shorter name taken for a cut id: '$_o'" ;; esac
 }
 # A check tccd could not answer whose responsible process is only a shell
 # names that shell's command line while its pid still runs and started no
-# later than the refusal: that is the job, and the hint is its launcher (task
-# U, ada 2026-12-17 22:57:45: via dash from com.apple.dash[490], file-read-data
+# later than the refusal: that is the job, and the hint is its launcher
+# (observed 2026-12-17 22:57:45: via dash from com.apple.dash[490], file-read-data
 # on a repository, pid 490 started 22:56:30 -- the boot job; paths made
 # neutral). A day below 10 comes padded from ps; a pid started after the
 # refusal is that pid used again, and the hint stays denied --catch.
 t_denied_a_no_answer_from_a_running_shell_names_its_job() {
   printf '%s\n' '#!/bin/sh' 'case "$*" in' \
-    '  "-o lstart= -o args= -p 490") echo "Thu Dec 17 22:56:30 2026 /bin/dash /usr/local/sbin/my-init" ;;' \
+    '  "-o lstart= -o args= -p 490") echo "Thu Dec 17 22:56:30 2026 /bin/dash /usr/local/sbin/boot-job" ;;' \
     '  "-o lstart= -o args= -p 491") echo "Mon Dec  7 09:00:00 2026 /bin/sh /usr/local/libexec/nightly" ;;' \
     '  "-o lstart= -o args= -p 492") echo "Thu Dec 17 23:10:02 2026 /bin/sh /usr/local/libexec/other" ;;' \
     '  *) exit 1 ;; esac' > "$T_DIR/ps-shells"
@@ -3753,7 +3754,7 @@ t_denied_a_no_answer_from_a_running_shell_names_its_job() {
   _ci="one instance of XPC forwardMessage error: Connection invalid."
   printf '%s\n' \
     "2026-12-17 22:57:45.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] $_ci (service=kTCCServiceSystemPolicyAllFiles, requestor=com.apple.sandboxd, target_pid=490, target_id=com.apple.dash, auid=0)" \
-    "2026-12-17 22:57:45.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: dash(5120) deny(1) file-read-data /Volumes/data/gits/global.git" \
+    "2026-12-17 22:57:45.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: dash(5120) deny(1) file-read-data /Volumes/data/repos/site.git" \
     "2026-12-17 22:58:00.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] $_ci (service=kTCCServiceSystemPolicyAllFiles, requestor=com.apple.sandboxd, target_pid=491, target_id=com.apple.sh, auid=0)" \
     "2026-12-17 22:58:00.101 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: find(5200) deny(1) file-read-data /Volumes/data/backup" \
     "2026-12-17 22:59:00.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] $_ci (service=kTCCServiceSystemPolicyAllFiles, requestor=com.apple.sandboxd, target_pid=492, target_id=com.apple.sh, auid=0)" \
@@ -3761,8 +3762,8 @@ t_denied_a_no_answer_from_a_running_shell_names_its_job() {
     > "$T_DIR/tccd.log"
   _o=$( (c_ps="$T_DIR/ps-shells"; SHELLS="/bin/sh /bin/dash"; cmd_denied) 2>&1)   # dash, as the shipped SHELLS
   case "$(printf '%s\n' "$_o" | grep '^dash ')" in
-    "dash "*"no answer[Connection invalid]"*"via dash"*"from com.apple.dash[490]  file-read-data /Volumes/data/gits/global.git -> tccd could not answer, and the shell it was asked about still runs (pid 490, started 2026-12-17 22:56:30: /bin/dash /usr/local/sbin/my-init): that is the job -- a launcher with Full Disk Access for it is answered by the system tccd itself ($US create)") ;;
-    *) t_fail "task U, the boot job: '$_o'"; return ;;
+    "dash "*"no answer[Connection invalid]"*"via dash"*"from com.apple.dash[490]  file-read-data /Volumes/data/repos/site.git -> tccd could not answer, and the shell it was asked about still runs (pid 490, started 2026-12-17 22:56:30: /bin/dash /usr/local/sbin/boot-job): that is the job -- a launcher with Full Disk Access for it is answered by the system tccd itself ($US create)") ;;
+    *) t_fail "the boot job: '$_o'"; return ;;
   esac
   case "$(printf '%s\n' "$_o" | grep '^find .*/backup')" in *"(pid 491, started 2026-12-07 09:00:00: /bin/sh /usr/local/libexec/nightly)"*"($US create)") ;; *) t_fail "a padded day: '$_o'"; return ;; esac
   case "$(printf '%s\n' "$_o" | grep '^find .*/other')" in
@@ -3771,8 +3772,8 @@ t_denied_a_no_answer_from_a_running_shell_names_its_job() {
     *) t_fail "a pid used again: '$_o'" ;;
   esac
 }
-# A check tccd could not answer when no kernel line follows it (task AA, ada
-# macOS 27.0, 2026-12-23 13:20:59): tccd's forwardMessage error names the
+# A check tccd could not answer when no kernel line follows it (macOS 27.0,
+# 2026-12-23 13:20:59): tccd's forwardMessage error names the
 # service, pid and target_id, and sandboxd's failure for the same service is
 # not double-counted; a shell (com.apple.sh) is not mistaken for Apple's
 # own; an ad-hoc UUID suffix (python3-5555...) is trimmed in the program
@@ -3788,17 +3789,17 @@ t_denied_a_no_answer_without_a_kernel_line_is_still_listed() {
       "2026-10-25 13:21:02.100 E  tccd[192:756eee4] [com.apple.TCC:access] $_ci (service=kTCCServiceSystemPolicyRemovableVolumes, requestor=com.apple.sandboxd, target_pid=490, target_id=com.apple.sh, auid=0)" \
       "2026-10-25 13:21:04.100 E  tccd[192:756eee4] [com.apple.TCC:access] $_ci (service=kTCCServiceSystemPolicySysAdminFiles, requestor=com.apple.sandboxd, target_pid=18476, target_id=python3-55554944e9d00cc08b2730af91d9f8cbc50e2ba2, auid=0)" \
       "2026-10-25 13:21:06.100 E  tccd[192:756eee4] [com.apple.TCC:access] $_ci (service=kTCCServiceAddressBook, requestor=com.apple.mds, target_pid=95088, target_id=com.apple.CrashReporter, auid=0)" \
-      "2026-10-25 13:21:08.100 E  tccd[192:756eee4] [com.apple.TCC:access] $_ci (service=kTCCServiceSystemPolicyAllFiles, requestor=com.apple.sandboxd, target_pid=77260, target_id=my-fda-my-rollout, auid=0)" \
+      "2026-10-25 13:21:08.100 E  tccd[192:756eee4] [com.apple.TCC:access] $_ci (service=kTCCServiceSystemPolicyAllFiles, requestor=com.apple.sandboxd, target_pid=77260, target_id=my-fda-backup, auid=0)" \
       "2026-10-25 13:21:08.105 E  kernel[0:2d10ca0] [com.apple.sandbox.reporting:violation] System Policy: diskutil(4717) deny(1) file-ioctl path:/dev/rdisk0"
   } | sed 's/^2026-10-25 /2026-12-23 /' > "$T_DIR/tccd.log"
   _o=$(cmd_denied 2>&1)
   case "$_o" in *"- - ->"*) t_fail "empty path printed as '- - ->': '$_o'"; return ;; esac
   case "$_o" in *AddressBook*|*CrashReporter*) t_fail "non-file service listed: '$_o'"; return ;; esac
-  case "$(printf '%s\n' "$_o" | grep '^com.apple.ls ')" in *"SystemPolicyDesktopFolder"*"no answer[Connection invalid]"*"tccd system[0]"*" 1x "*"last 2026-12-23 13:20:59"*"via -"*"from com.apple.ls[83450]"*"Apple's own"*) ;; *) t_fail "task AA, com.apple.ls: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^com.apple.ls ')" in *"SystemPolicyDesktopFolder"*"no answer[Connection invalid]"*"tccd system[0]"*" 1x "*"last 2026-12-23 13:20:59"*"via -"*"from com.apple.ls[83450]"*"Apple's own"*) ;; *) t_fail "com.apple.ls: '$_o'"; return ;; esac
   case "$(printf '%s\n' "$_o" | grep '^com.apple.sh ')" in *"Apple's own"*) t_fail "shell marked Apple's own: '$_o'"; return ;; *"SystemPolicyRemovableVolumes"*"no answer[Connection invalid]"*"from com.apple.sh[490]"*"nothing names the job behind it: find it first ($US denied --catch)"*) ;; *) t_fail "shell: '$_o'"; return ;; esac
   case "$(printf '%s\n' "$_o" | grep '^python3 ')" in *"SystemPolicySysAdminFiles"*"no answer[Connection invalid]"*"from python3[18476]"*"a launcher with Full Disk Access"*) ;; *) t_fail "python3: '$_o'"; return ;; esac
-  case "$(printf '%s\n' "$_o" | grep '^my-fda-my-rollout ')" in "") ;; *) t_fail "paired failure listed twice: '$_o'"; return ;; esac
-  case "$(printf '%s\n' "$_o" | grep '^diskutil ')" in *"no answer[Connection invalid]"*"from my-fda-my-rollout[77260]"*"file-ioctl path:/dev/rdisk0 ->"*) ;; *) t_fail "paired kernel row: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^my-fda-backup ')" in "") ;; *) t_fail "paired failure listed twice: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^diskutil ')" in *"no answer[Connection invalid]"*"from my-fda-backup[77260]"*"file-ioctl path:/dev/rdisk0 ->"*) ;; *) t_fail "paired kernel row: '$_o'"; return ;; esac
   case "$_o" in *"5 refused check(s) from 5 program(s)"*) ;; *) t_fail "summary: '$_o'"; return ;; esac
   _o=$( (SERVICE_SEL=all; VRB=1; cmd_denied) 2>&1)
   case "$_o" in *"com.apple.CrashReporter"*"AddressBook"*"no answer[Connection invalid]"*) ;; *) t_fail "--service all: '$_o'"; return ;; esac
@@ -3948,7 +3949,7 @@ t_denied_counts_kernel_refusals_with_no_privacy_check() {
 # An app refused a narrower protection gets the pane's answer, not a
 # launcher; a program path keeps the launcher (com.epson.edca on a removable
 # volume, as a first report showed it). The pane is the service's: Files and
-# Folders, or App Management for AppBundles (org.mozilla.firefox on horse,
+# Folders, or App Management for AppBundles (org.mozilla.firefox, observed
 # 2026-12-01 23:19:54).
 t_denied_tells_an_app_from_a_job() {
   { t_check 1919 2.1 kTCCServiceSystemPolicyRemovableVolumes com.epson.edca /Applications/Edca.app/Contents/MacOS/Edca 0 12:04:32 777 - 1001
@@ -3962,15 +3963,15 @@ t_denied_tells_an_app_from_a_job() {
 }
 # The kernel's line beside an answered refusal names what was refused: its
 # operation and path go on that refusal's line, as for a no-answer one. The
-# real case: ada, 2026-12-19 16:56:07, '/Library/PrivilegedHelperTools/
-# my-fda-my-ai_agent SystemPolicyAllFiles denied[0] reason[5] tccd system[0]
-# 1x ... via trash from my-fda-my-ai_agent no grant -> my-fda add ...' named
-# no file, and once tccd's lines had left the log nothing could tell it
-# (task AB). The kernel line is inferred: its pid and path are made up. The
+# real case (observed 2026-12-19 16:56:07): '/Library/PrivilegedHelperTools/
+# my-fda-helper_agent SystemPolicyAllFiles denied[0] reason[5] tccd system[0]
+# 1x ... via trash from my-fda-helper_agent no grant -> my-fda add ...' named
+# no file, and once tccd's lines had left the log nothing could tell it.
+# The kernel line is inferred: its pid and path are made up. The
 # second check is a probe refused too (Full Disk Access, then the Desktop),
 # both answered before the kernel line: each gets the path.
 t_denied_an_answered_refusal_names_its_kernel_path() {
-  _ag=/Library/PrivilegedHelperTools/my-fda-my-ai_agent
+  _ag=/Library/PrivilegedHelperTools/my-fda-helper_agent
   _v="[com.apple.sandbox.reporting:violation] System Policy:"
   { t_check 191 5600.1 "$SERVICE" "$_ag" /usr/bin/trash 0 16:56:07 5600
     printf '%s\n' "2026-10-25 16:56:07.301 E  kernel[0:2d10ca0] $_v trash(5600) deny(1) file-read-data /Users/admin/Desktop/old"
@@ -3979,7 +3980,7 @@ t_denied_an_answered_refusal_names_its_kernel_path() {
     printf '%s\n' "2026-10-25 16:57:00.301 E  kernel[0:2d10ca0] $_v ls(5700) deny(1) file-read-data /Users/admin/Desktop"
   } | sed 's/^2026-10-25 /2026-12-19 /' > "$T_DIR/tccd.log"
   _o=$(cmd_denied 2>&1)
-  case "$(printf '%s\n' "$_o" | grep -F "$_ag ")" in *" SystemPolicyAllFiles "*" denied[0] reason[5]  tccd system[0]  1x  last 2026-12-19 16:56:07  via trash  from my-fda-my-ai_agent  file-read-data /Users/admin/Desktop/old -> no grant -> my-fda add $_ag") ;; *) t_fail "agent: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep -F "$_ag ")" in *" SystemPolicyAllFiles "*" denied[0] reason[5]  tccd system[0]  1x  last 2026-12-19 16:56:07  via trash  from my-fda-helper_agent  file-read-data /Users/admin/Desktop/old -> no grant -> my-fda add $_ag") ;; *) t_fail "agent: '$_o'"; return ;; esac
   case "$(printf '%s\n' "$_o" | grep -F "$T_DIR/bin/tool " | grep -F " SystemPolicyDesktopFolder ")" in *"via ls "*" from tool "*" file-read-data /Users/admin/Desktop -> no grant here"*) ;; *) t_fail "narrower, answered at once: '$_o'"; return ;; esac
   case "$(printf '%s\n' "$_o" | grep -F "$T_DIR/bin/tool " | grep -F " SystemPolicyAllFiles ")" in *"via ls "*" from tool "*" file-read-data /Users/admin/Desktop -> no grant -> "*) ;; *) t_fail "Full Disk Access before it: '$_o'"; return ;; esac
   case "$_o" in *"other[kernel]"*|*"no answer["*|*"kernel refusal(s) with no privacy check"*) t_fail "the kernel line counted as its own: '$_o'"; return ;; esac
@@ -3988,9 +3989,9 @@ t_denied_an_answered_refusal_names_its_kernel_path() {
 # A later "<N> duplicate reports for System Policy: ..." line belongs to the
 # earlier refusal of the same pid, operation and path -- answered or
 # no-answer -- not to another macOS protection ("other[kernel]"). Real case
-# (task M, horse 2026-12-23 13:22): ls(72728) denied SystemPolicyAllFiles on
-# /Users/me/Library/Mail, then ~3 s later "3 duplicate reports for System
-# Policy: ls(72728) deny(1) file-read-data /Users/me/Library/Mail" showed up
+# (observed 2026-12-23 13:22): ls(72728) denied SystemPolicyAllFiles on
+# /Users/alice/Library/Mail, then ~3 s later "3 duplicate reports for System
+# Policy: ls(72728) deny(1) file-read-data /Users/alice/Library/Mail" showed up
 # in -V as other[kernel] beside the denied row. Also covers a later duplicate
 # of a no-answer refusal (merges into 4x), an unrelated failure right before
 # a duplicate (must not hijack it), and duplicates that differ in pid,
@@ -4000,36 +4001,36 @@ t_denied_a_duplicate_report_belongs_to_its_refusal() {
   _sb="tcc_server_message_request_authorization(kTCCServiceSystemPolicySysAdminFiles) failed: Error Domain=kTCCErrorDomain Code=2 \"missing 'auth_value' in reply message\" UserInfo={NSDescription=missing 'auth_value' in reply message}"
   { t_check 191 72728.1 "$SERVICE" /bin/ls /bin/ls 0 13:22:25 72728 -
     printf '%s\n' \
-      "2026-10-25 13:22:25.105 E  kernel[0:2d10ca0] $_v System Policy: ls(72728) deny(1) file-read-data /Users/me/Library/Mail" \
-      "2026-10-25 13:22:28.105 E  kernel[0:2d10ca0] $_v 3 duplicate reports for System Policy: ls(72728) deny(1) file-read-data /Users/me/Library/Mail"
+      "2026-10-25 13:22:25.105 E  kernel[0:2d10ca0] $_v System Policy: ls(72728) deny(1) file-read-data /Users/alice/Library/Mail" \
+      "2026-10-25 13:22:28.105 E  kernel[0:2d10ca0] $_v 3 duplicate reports for System Policy: ls(72728) deny(1) file-read-data /Users/alice/Library/Mail"
     t_check 191 72729.1 "$SERVICE" /usr/bin/head /usr/bin/head 0 13:22:29 72729 -
     printf '%s\n' \
       "2026-10-25 13:22:29.105 E  kernel[0:2d10ca0] $_v System Policy: head(72729) deny(1) file-read-data /Library/Application Support/com.apple.TCC/TCC.db" \
       "2026-10-25 13:22:32.000 E  sandboxd[186:2c9d550] $_sb" \
       "2026-10-25 13:22:32.105 E  kernel[0:2d10ca0] $_v 2 duplicate reports for System Policy: head(72729) deny(1) file-read-data /Library/Application Support/com.apple.TCC/TCC.db" \
       "2026-10-25 13:22:34.100 E  tccd[192:2d10ca2] [com.apple.TCC:access] one instance of XPC forwardMessage error: Connection invalid. (service=kTCCServiceSystemPolicyDesktopFolder, requestor=com.apple.sandboxd, target_pid=72730, target_id=com.apple.ls, auid=0)" \
-      "2026-10-25 13:22:34.105 E  kernel[0:2d10ca0] $_v System Policy: ls(72730) deny(1) file-read-data /Users/me/Desktop" \
-      "2026-10-25 13:22:37.105 E  kernel[0:2d10ca0] $_v 3 duplicate reports for System Policy: ls(72730) deny(1) file-read-data /Users/me/Desktop"
+      "2026-10-25 13:22:34.105 E  kernel[0:2d10ca0] $_v System Policy: ls(72730) deny(1) file-read-data /Users/alice/Desktop" \
+      "2026-10-25 13:22:37.105 E  kernel[0:2d10ca0] $_v 3 duplicate reports for System Policy: ls(72730) deny(1) file-read-data /Users/alice/Desktop"
   } | sed 's/^2026-10-25 /2026-12-23 /' > "$T_DIR/tccd.log"
   _o=$(VRB=1 cmd_denied 2>&1)
   case "$_o" in *"other[kernel]"*|*"kernel refusal(s) with no privacy check"*) t_fail "duplicate listed as other[kernel]: '$_o'"; return ;; esac
   case "$_o" in *"SystemPolicySysAdminFiles"*) t_fail "unrelated failure hijacked duplicate: '$_o'"; return ;; esac
-  case "$(printf '%s\n' "$_o" | grep '^/bin/ls ')" in *"SystemPolicyAllFiles"*"denied[0] reason[5]"*" 1x "*"pid 72728"*"file-read-data /Users/me/Library/Mail -> "*) ;; *) t_fail "answered ls row: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^/bin/ls ')" in *"SystemPolicyAllFiles"*"denied[0] reason[5]"*" 1x "*"pid 72728"*"file-read-data /Users/alice/Library/Mail -> "*) ;; *) t_fail "answered ls row: '$_o'"; return ;; esac
   case "$(printf '%s\n' "$_o" | grep '^/usr/bin/head ')" in *"SystemPolicyAllFiles"*"denied[0] reason[5]"*" 1x "*"pid 72729"*"file-read-data /Library/Application Support/com.apple.TCC/TCC.db -> "*) ;; *) t_fail "answered head row: '$_o'"; return ;; esac
-  case "$(printf '%s\n' "$_o" | grep '^ls ')" in *"SystemPolicyDesktopFolder"*"no answer[Connection invalid]"*" 4x  first 2026-12-23 13:22:34  last 2026-12-23 13:22:37"*"file-read-data /Users/me/Desktop -> "*) ;; *) t_fail "noanswer row: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^ls ')" in *"SystemPolicyDesktopFolder"*"no answer[Connection invalid]"*" 4x  first 2026-12-23 13:22:34  last 2026-12-23 13:22:37"*"file-read-data /Users/alice/Desktop -> "*) ;; *) t_fail "noanswer row: '$_o'"; return ;; esac
   case "$_o" in *"6 refused check(s) from 3 program(s)"*) ;; *) t_fail "summary: '$_o'"; return ;; esac
   # Different pid, different operation, or different path stays other[kernel]
   { t_check 191 72728.1 "$SERVICE" /bin/ls /bin/ls 0 13:22:25 72728 -
     printf '%s\n' \
-      "2026-10-25 13:22:25.105 E  kernel[0:2d10ca0] $_v System Policy: ls(72728) deny(1) file-read-data /Users/me/Library/Mail" \
-      "2026-10-25 13:22:28.105 E  kernel[0:2d10ca0] $_v 2 duplicate reports for System Policy: ls(72799) deny(1) file-read-data /Users/me/Library/Mail" \
-      "2026-10-25 13:22:29.105 E  kernel[0:2d10ca0] $_v 2 duplicate reports for System Policy: ls(72728) deny(1) file-write-data /Users/me/Library/Mail" \
-      "2026-10-25 13:22:30.105 E  kernel[0:2d10ca0] $_v 2 duplicate reports for System Policy: ls(72728) deny(1) file-read-data /Users/me/Other"
+      "2026-10-25 13:22:25.105 E  kernel[0:2d10ca0] $_v System Policy: ls(72728) deny(1) file-read-data /Users/alice/Library/Mail" \
+      "2026-10-25 13:22:28.105 E  kernel[0:2d10ca0] $_v 2 duplicate reports for System Policy: ls(72799) deny(1) file-read-data /Users/alice/Library/Mail" \
+      "2026-10-25 13:22:29.105 E  kernel[0:2d10ca0] $_v 2 duplicate reports for System Policy: ls(72728) deny(1) file-write-data /Users/alice/Library/Mail" \
+      "2026-10-25 13:22:30.105 E  kernel[0:2d10ca0] $_v 2 duplicate reports for System Policy: ls(72728) deny(1) file-read-data /Users/alice/Other"
   } | sed 's/^2026-10-25 /2026-12-23 /' > "$T_DIR/tccd.log"
   _o=$(VRB=1 cmd_denied 2>&1)
-  case "$_o" in *"ls "*"other[kernel]"*" 2x "*"file-read-data /Users/me/Library/Mail -> no tccd or sandboxd failure"*) ;; *) t_fail "different pid: '$_o'"; return ;; esac
-  case "$_o" in *"ls "*"other[kernel]"*" 2x "*"file-write-data /Users/me/Library/Mail -> no tccd or sandboxd failure"*) ;; *) t_fail "different op: '$_o'"; return ;; esac
-  case "$_o" in *"ls "*"other[kernel]"*" 2x "*"file-read-data /Users/me/Other -> no tccd or sandboxd failure"*) ;; *) t_fail "different path: '$_o'"; return ;; esac
+  case "$_o" in *"ls "*"other[kernel]"*" 2x "*"file-read-data /Users/alice/Library/Mail -> no tccd or sandboxd failure"*) ;; *) t_fail "different pid: '$_o'"; return ;; esac
+  case "$_o" in *"ls "*"other[kernel]"*" 2x "*"file-write-data /Users/alice/Library/Mail -> no tccd or sandboxd failure"*) ;; *) t_fail "different op: '$_o'"; return ;; esac
+  case "$_o" in *"ls "*"other[kernel]"*" 2x "*"file-read-data /Users/alice/Other -> no tccd or sandboxd failure"*) ;; *) t_fail "different path: '$_o'"; return ;; esac
   case "$_o" in *"; 6 kernel refusal(s) with no privacy check (-V)"*) t_pass ;; *) t_fail "other[kernel] count: '$_o'" ;; esac
 }
 # DENIED_IGNORE: the programs named (globs, any case, as program, via or
@@ -4045,7 +4046,7 @@ t_denied_ignore_leaves_out_the_programs_named() {
   case "$_o" in *edca*) t_fail "-Q listed it: '$_o'"; return ;; esac
   _o=$( (DENIED_IGNORE="*EDCA|nothing"; VRB=1; cmd_denied) 2>&1)
   case "$_o" in *"com.epson.edca "*"ignored (DENIED_IGNORE)"*) ;; *) t_fail "-V: '$_o'"; return ;; esac
-  # the real case (Bartender on macado, 2026-12-12): an ignored row still told
+  # the real case (Bartender, observed 2026-12-12): an ignored row still told
   # to allow the app, or to add it to DENIED_IGNORE
   case "$(printf '%s\n' "$_o" | grep '^com.epson.edca ')" in *"an app:"*|*"add com.epson.edca"*|*"System Settings"*) t_fail "-V advises on an ignored row: '$_o'"; return ;; esac
   _o=$( (DENIED_IGNORE="epson"; cmd_denied) 2>&1)
@@ -4054,7 +4055,7 @@ t_denied_ignore_leaves_out_the_programs_named() {
 # Homebrew's sandbox: brew runs its sandboxed workers -- its portable ruby --
 # as their own responsible process, keeping every privacy grant from them on
 # purpose; a refusal of theirs is counted and shown with -V, never handed on
-# as a launcher or a grant to add. The real case: macado, 2026-12-15 19:24:06,
+# as a launcher or a grant to add. The real case (observed 2026-12-15 19:24:06):
 # 'portable-ruby/4.0.10/bin/ruby SystemPolicyAllFiles denied[0] reason[5]
 # via xcodebuild from ruby' was told 'a general tool ... -> give its job a
 # launcher'. Another ruby, run by itself, keeps its advice.
@@ -4394,46 +4395,46 @@ t_fake_user_launcher() { # <name> <target> <user> [<group>]
   [ -z "${4:-}" ] || printf 'MY-FDA-GROUP=%s\000\n' "$4" >> "$HELPER_DIR/my-fda-$1"
 }
 t_status_shows_a_launchers_group() {
-  t_fake_user_launcher job "$T_DIR/bin/tool" me media
+  t_fake_user_launcher job "$T_DIR/bin/tool" alice staff
   _s=$(cmd_status 2>&1 | grep '^job ')
-  case "$_s" in *"$T_DIR/bin/tool (as me:media)"*) t_pass ;; *) t_fail "status '$_s'" ;; esac
+  case "$_s" in *"$T_DIR/bin/tool (as alice:staff)"*) t_pass ;; *) t_fail "status '$_s'" ;; esac
 }
 t_status_and_test_know_a_user_launcher() {
-  t_fake_user_launcher job "$T_DIR/bin/tool" me; t_daemon_plist org.test.job "$HELPER_DIR/my-fda-job"
+  t_fake_user_launcher job "$T_DIR/bin/tool" alice; t_daemon_plist org.test.job "$HELPER_DIR/my-fda-job"
   _s=$(cmd_status 2>&1 | grep '^job ')
-  case "$_s" in *"$T_DIR/bin/tool (as me)"*) ;; *) t_fail "status '$_s'"; return ;; esac
-  "$c_plutil" -insert UserName -string me "$LAUNCHD_DIR/org.test.job.plist"
+  case "$_s" in *"$T_DIR/bin/tool (as alice)"*) ;; *) t_fail "status '$_s'"; return ;; esac
+  "$c_plutil" -insert UserName -string alice "$LAUNCHD_DIR/org.test.job.plist"
   _o=$( (cmd_test job) 2>&1); _rc=$?
   if [ "$_rc" != 0 ] && [ ! -e "$T_DIR/stub/launchctl.log" ] \
      && case "$_o" in *"take UserName out of the plist"*) true ;; *) false ;; esac
   then t_pass; else t_fail "rc $_rc, '$_o'"; fi
 }
-# launcher, for a caller (py/my-ai): ada's my-ai-master was built with no
-# --user and runs its target as root; one built with --user me says me.
+# launcher, for a caller: a launcher built with no --user runs its target as
+# root; one built with --user alice says alice.
 t_launcher_names_the_user_it_runs_as() {
-  t_fake_launcher my-ai-master "$T_DIR/bin/tool"; t_fake_user_launcher job "$T_DIR/bin/tool" me
+  t_fake_launcher svc-master "$T_DIR/bin/tool"; t_fake_user_launcher job "$T_DIR/bin/tool" alice
   _tab=$(printf '\t')
-  _m=$( (cmd_launcher my-ai-master) 2>&1); _j=$( (cmd_launcher job) 2>&1)
+  _m=$( (cmd_launcher svc-master) 2>&1); _j=$( (cmd_launcher job) 2>&1)
   _n=$( (cmd_launcher none) 2>&1); _rc=$?
-  [ "$_m" = "$HELPER_DIR/my-fda-my-ai-master${_tab}root" ] || { t_fail "no --user: '$_m'"; return; }
-  [ "$_j" = "$HELPER_DIR/my-fda-job${_tab}me" ] || { t_fail "--user me: '$_j'"; return; }
+  [ "$_m" = "$HELPER_DIR/my-fda-svc-master${_tab}root" ] || { t_fail "no --user: '$_m'"; return; }
+  [ "$_j" = "$HELPER_DIR/my-fda-job${_tab}alice" ] || { t_fail "--user alice: '$_j'"; return; }
   if [ "$_rc" = 1 ] && [ -z "$_n" ]; then t_pass; else t_fail "none: rc $_rc '$_n'"; fi
 }
 # As the caller runs it -- the installed command, not root -- launcher answers
 # its one line and nothing else (no completion line), with rc 0.
 t_launcher_needs_no_root() {
   [ "$(id -u)" = "0" ] && { echo "  SKIP  $T_NAME -- run as root"; t_pass; return; }
-  t_fake_launcher my-ai-master "$T_DIR/bin/tool"
+  t_fake_launcher svc-master "$T_DIR/bin/tool"
   printf 'HELPER_DIR=%s\n' "$HELPER_DIR" > "$T_DIR/caller.conf"; mkdir -p "$T_DIR/home"
-  _o=$(HOME="$T_DIR/home" MY_FDA_CONFIG="$T_DIR/caller.conf" "$(self_path)" launcher my-ai-master 2> "$T_DIR/err"); _rc=$?
-  if [ "$_rc" = 0 ] && [ "$_o" = "$HELPER_DIR/my-fda-my-ai-master$(printf '\t')root" ]; then t_pass
+  _o=$(HOME="$T_DIR/home" MY_FDA_CONFIG="$T_DIR/caller.conf" "$(self_path)" launcher svc-master 2> "$T_DIR/err"); _rc=$?
+  if [ "$_rc" = 0 ] && [ "$_o" = "$HELPER_DIR/my-fda-svc-master$(printf '\t')root" ]; then t_pass
   else t_fail "rc $_rc '$_o' stderr '$(cat "$T_DIR/err")'"; fi
 }
 # A launcher this user cannot read holds a user marker nobody can see: that is
 # no answer, never 'root'.
 t_launcher_unreadable_is_no_answer() {
   [ "$(id -u)" = "0" ] && { echo "  SKIP  $T_NAME -- root reads every file"; t_pass; return; }
-  t_fake_user_launcher job "$T_DIR/bin/tool" me; chmod 000 "$HELPER_DIR/my-fda-job"
+  t_fake_user_launcher job "$T_DIR/bin/tool" alice; chmod 000 "$HELPER_DIR/my-fda-job"
   _o=$( (cmd_launcher job) 2>&1); _rc=$?
   chmod 644 "$HELPER_DIR/my-fda-job"
   case "$_rc|$_o" in 1"|ERROR "*"cannot be read by"*"run it as root"*) t_pass ;; *) t_fail "rc $_rc '$_o'" ;; esac
@@ -4558,35 +4559,35 @@ t_destroy_shows_then_go_deletes_launcher_and_grant() {
   _left=$("$c_sqlite3" "$TCC_DB" "select client from access;")
   if [ ! -e "$HELPER_DIR/my-fda-job" ] && [ "$_left" = "$T_DIR/bin/tool" ]; then t_pass; else t_fail "left '$_left', '$_o'"; fi
 }
-# go is the last word (ada, 2026-12-08: my-ai --install ran 'my-fda destroy
-# my-ai-master go' and got usage error 118, usage: destroy [go] <NAME>): the name
+# go is the last word (observed 2026-12-08: 'my-fda destroy svc-master go'
+# got usage error 118, usage: destroy [go] <NAME>): the name
 # first, go last, rc 0; go before the name is refused, naming the line meant,
 # and changes nothing. remove alike: its IDs first, and without go shows '<id> go'.
 t_go_is_the_last_word() {
-  t_fake_launcher my-ai-master "$T_DIR/bin/tool"; t_grant 1 "$HELPER_DIR/my-fda-my-ai-master"; t_grant 1 "$T_DIR/nope"
+  t_fake_launcher svc-master "$T_DIR/bin/tool"; t_grant 1 "$HELPER_DIR/my-fda-svc-master"; t_grant 1 "$T_DIR/nope"
   _nid=$(t_id 1 "$T_DIR/nope")
-  _a=$( (cmd_destroy go my-ai-master) 2>&1); _ra=$?
+  _a=$( (cmd_destroy go svc-master) 2>&1); _ra=$?
   _b=$( (cmd_remove go "$_nid") 2>&1); _rb=$?
-  [ -e "$HELPER_DIR/my-fda-my-ai-master" ] && [ "$(t_count)" = "2" ] || { t_fail "go first changed something: '$_a' / '$_b'"; return; }
-  case "$_ra|$_a" in 1*"you mean: $US destroy my-ai-master go"*) ;; *) t_fail "destroy go first: rc $_ra '$_a'"; return ;; esac
+  [ -e "$HELPER_DIR/my-fda-svc-master" ] && [ "$(t_count)" = "2" ] || { t_fail "go first changed something: '$_a' / '$_b'"; return; }
+  case "$_ra|$_a" in 1*"you mean: $US destroy svc-master go"*) ;; *) t_fail "destroy go first: rc $_ra '$_a'"; return ;; esac
   case "$_rb|$_b" in 1*"you mean: $US remove $_nid go"*) ;; *) t_fail "remove go first: rc $_rb '$_b'"; return ;; esac
-  _pa=$( (cmd_destroy my-ai-master) 2>&1)
+  _pa=$( (cmd_destroy svc-master) 2>&1)
   _pb=$( (cmd_remove "$_nid") 2>&1)
-  case "$_pa" in *"$US destroy my-ai-master go"*) ;; *) t_fail "destroy plan: '$_pa'"; return ;; esac
+  case "$_pa" in *"$US destroy svc-master go"*) ;; *) t_fail "destroy plan: '$_pa'"; return ;; esac
   case "$_pb" in *"$US remove $_nid go"*) ;; *) t_fail "remove plan: '$_pb'"; return ;; esac
-  _o=$( (cmd_destroy my-ai-master go) 2>&1); _rc=$?
-  if [ "$_rc" = "0" ] && [ ! -e "$HELPER_DIR/my-fda-my-ai-master" ] && [ "$(t_count)" = "1" ]; then t_pass; else t_fail "rc $_rc count $(t_count) '$_o'"; fi
+  _o=$( (cmd_destroy svc-master go) 2>&1); _rc=$?
+  if [ "$_rc" = "0" ] && [ ! -e "$HELPER_DIR/my-fda-svc-master" ] && [ "$(t_count)" = "1" ]; then t_pass; else t_fail "rc $_rc count $(t_count) '$_o'"; fi
 }
-# No terminal to wait at (ada 2026-12-08 22:09, step f77efe: my-rollout runs a
-# step without one; 'my-fda destroy go my-ai-master' printed "take these 1
+# No terminal to wait at (observed 2026-12-08 22:09 in an unattended run:
+# 'my-fda destroy svc-master go' printed "take these 1
 # grant(s) away by hand", then at once "1 grant(s) still there ... remaining 1", with no word
 # that nobody had been waited for): the count says it was not waited for, and
 # how to run it so that it is.
 t_hand_removal_without_a_terminal_says_it_did_not_wait() {
   [ "$(id -u)" = "0" ] && { echo "  SKIP  $T_NAME -- root writes a read-only file"; t_pass; return; }
-  t_fake_launcher my-ai-master "$T_DIR/bin/tool"; t_grant 1 "$HELPER_DIR/my-fda-my-ai-master"
+  t_fake_launcher svc-master "$T_DIR/bin/tool"; t_grant 1 "$HELPER_DIR/my-fda-svc-master"
   chmod 444 "$TCC_DB"                                    # TCC.db cannot be written: by hand
-  _o=$( (cmd_destroy my-ai-master go) 2>&1); _rc=$?      # TTY: none (t_world)
+  _o=$( (cmd_destroy svc-master go) 2>&1); _rc=$?        # TTY: none (t_world)
   chmod 644 "$TCC_DB"
   case "$_rc|$_o" in
     1*"take these 1 grant(s) away by hand"*"nobody to wait for: no terminal"*"1 grant(s) still there"*"remaining 1]; not waited for: no terminal"*"step_on_terminal $US"*) t_pass ;;
@@ -4721,8 +4722,8 @@ t_install_records_whether_tcc_db_can_be_written() {
   case "$_o" in *"TCC.db write test: refused ("*") -> TCC_DB_WRITABLE=no recorded in $T_DIR/local/my-fda.conf (was yes), committed"*) ;; *) t_fail "refused: '$_o'"; return ;; esac
   if [ "$(grep -c '^TCC_DB_WRITABLE=' "$T_DIR/local/my-fda.conf")" = "1" ] && grep -qx 'TCC_DB_WRITABLE=no' "$T_DIR/local/my-fda.conf"; then t_pass; else t_fail "file: $(cat "$T_DIR/local/my-fda.conf")"; fi
 }
-# --install where this process cannot even OPEN TCC.db (no Full Disk Access:
-# macado 2026-11-13, "authorization denied"): the write was never tried, so
+# --install where this process cannot even OPEN TCC.db (no Full Disk Access,
+# observed 2026-11-13, "authorization denied"): the write was never tried, so
 # there is no answer -- an error, and nothing recorded or committed.
 t_install_without_full_disk_access_records_nothing() {
   mkdir -p -- "$T_DIR/local"
@@ -4850,11 +4851,10 @@ t_err_codes_unique_in_order_without_gaps() {
   _want=$(awk -v n="$(printf '%s\n' "$_got" | wc -w)" 'BEGIN { for (i = 1; i <= n; i++) printf "%d ", i }')
   if [ "$_got" = "$_want" ]; then t_pass; else t_fail "codes '$_got'"; fi
 }
-# ada 2026-12-09: two commits after 'my-rollout release my-fda' (0.6, not
-# tagged), --version read 'my-fda 0.6+52 (v0.2-52-g6a5fd6a: 52 commit(s) past
-# v0.2, unreleased ...)' -- the number from the release, the count from the
-# last tag. Here: tag v0.2, release 0.6 untagged, one commit, then a copy
-# with no git.
+# Observed 2026-12-09: two commits after an untagged release (0.6), --version
+# read 'my-fda 0.6+52 (v0.2-52-g6a5fd6a: 52 commit(s) past v0.2, unreleased ...)'
+# -- the number from the release, the count from the last tag. Here: tag v0.2,
+# release 0.6 untagged, one commit, then a copy with no git.
 t_version_counts_from_the_release() {
   _vr="$T_DIR/vr"; mkdir -p "$_vr" "$T_DIR/nogit"
   _vgit() { git -C "$_vr" -c user.name=t -c user.email=t@example.invalid -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@" > /dev/null 2>&1; }

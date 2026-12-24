@@ -54,7 +54,7 @@ grant.
 - It spawns the target and waits, so the process holding the grant lives for
   the whole run; it passes on all arguments and SIGTERM/SIGINT/SIGHUP, and
   exits with the target's status.
-- A job whose command runs inside a wrapper -- `my-load run ... -- <command>`,
+- A job whose command runs inside a wrapper -- a load limiter or `nice`,
   say -- keeps the launcher as the job's program and puts the wrapper after
   it: as the launcher's target, or started by the target. Started by launchd
   first, the wrapper is the responsible program, and its command runs
@@ -179,7 +179,7 @@ selection goes through the pipe `list` is made for:
   When `from` is only a shell whose pid still runs and started no later than
   the refusal (`ps`'s `lstart`; a later start is the pid used again), its
   command line is the job -- `(pid 490, started 2026-12-17 22:56:30: /bin/dash
-  /usr/local/sbin/my-init)` -- and the hint is a launcher for it.
+  /usr/local/sbin/boot-job)` -- and the hint is a launcher for it.
   Else, when `from` is `-` or only a shell (`com.apple.sh`: every
   script runs in one), nothing names the job, and the hint is `denied --catch`,
   never a launcher -- a launcher for the shell would be a grant to every script.
@@ -237,9 +237,9 @@ selection goes through the pipe `list` is made for:
   was refused cannot be told`, never "nothing refused"; when the first came
   over an hour after the window began, its summary adds `the log's tccd
   answers reach back only to <first>, not to <start>` -- tccd's lines can
-  be gone within hours on a Mac that never rebooted (horse, 2026-12-16: a
-  30d look whose first answer was minutes old; see Learned), or the Mac
-  was off.
+  be gone within hours on a Mac that never rebooted (observed on macOS 26.5.1,
+  2026-12-16: a 30d look whose first answer was minutes old; see Learned), or
+  the Mac was off.
 - **Without Full Disk Access** -- a LaunchDaemon's run -- `denied` still
   reads the log; the grants it cannot read are named in one line, and what
   to do is then from the log alone. `-Q` prints the lines alone.
@@ -287,22 +287,22 @@ selection goes through the pipe `list` is made for:
   Spotlight finds no apps.
 - **`test`** is the only run that proves a grant: a run from a Terminal uses
   the Terminal's.
-- **macOS 27 user stores (`list --service`):** on macOS 27.0 (ada, build
+- **macOS 27 user stores (`list --service`):** on macOS 27.0 (build
   `26A428`, checked 2026-11-30), a user's TCC store sits in
   `/private/var/containers/Data/ProtectedSystem/<UUID>/Data/Library/Application Support/com.apple.TCC/TCC.db`
   and root with Full Disk Access gets `authorization denied` from `sqlite3
-  -readonly` (`Operation not permitted` on the container; step 145429,
-  2026-11-14). No sanctioned reader exists: `/usr/bin/tccutil` supports only
+  -readonly` (`Operation not permitted` on the container, checked 2026-11-14).
+  No sanctioned reader exists: `/usr/bin/tccutil` supports only
   `reset` (`tccutil(1)`), no public `TCC.framework` exists in
   `/System/Library/Frameworks` or `MacOSX.sdk`, and
   `/System/Library/PrivateFrameworks/TCC.framework` (`TCCAccessCopyInformation*`)
   requires Apple's private `com.apple.private.tcc.manager` entitlement
   (checked 2026-11-30). So on macOS 27 `list --service` cannot see a user's
   App Management row.
-- **`AppDataDetailed` with no app behind the data:** on ada (macOS 27.0,
-  2026-12-02 10:30, step 743de7), `sandboxd` checked
-  `kTCCServiceSystemPolicyAppDataDetailed` for `claude` and `git` started by
-  my-ai's session daemons (responsible: `python3.15`) and TCC answered
+- **`AppDataDetailed` with no app behind the data:** on macOS 27.0
+  (2026-12-02 10:30), `sandboxd` checked
+  `kTCCServiceSystemPolicyAppDataDetailed` for subprocesses started by a
+  LaunchDaemon (responsible: `python3.15`) and TCC answered
   `Code=9 "... access requires indirect object have an associated app
   bundle"`: the data's owner is no app bundle, so no consent can be asked or
   given for it -- 163 refusals in 10 s. A launcher with Full Disk Access is
@@ -376,11 +376,10 @@ A title no test has fails a `--titles` run. A title is its test function's
 name; titles starting `the suite:` read the source only (every test is in the
 run list once; the error codes run in order).
 
-A commit of this folder in /LINKS/src runs only the tests it needs: `my-rollout
-gate sh/my-fda` picks those whose function names a definition the change
-touched, those `my-fda.tests.links` ties to one (the tests that run my-fda as a
-program, for its dispatch), and the static ones, and runs them by `--titles`;
-the pre-commit hook refuses a commit without that pass.
+A commit gate can run only the tests a change needs: pick those whose function
+names a definition the change touched, those `my-fda.tests.links` ties to one
+(the tests that run my-fda as a program, for its dispatch), and the static
+ones, and run them by `--titles`.
 
 They run against a TCC.db of their own, with stubs for launchctl, open and
 Spotlight -- never against the real one, and without root.
@@ -436,7 +435,7 @@ process), `ls` of a user's `Library/Mail`, `ls` of a user's Desktop.
 For my-fda: a refusal without a kernel line is no proof that nothing was blocked, and the macOS
 version does not tell when it is: only a log that shows kernel lines around that moment can.
 
-### 2026-12-16 23:56  #FROM:log show, log config --status, ps (macOS 26.5.1 25F80, horse, as root)
+### 2026-12-16 23:56  #FROM:log show, log config --status, ps (macOS 26.5.1 25F80, as root)
 
 - tccd's `AUTHREQ_RESULT` lines over 2d: 1, in the 23h hour, alike by `process == "tccd"`, by
   `processImagePath ENDSWITH "/tccd"` and from any process.
@@ -446,13 +445,13 @@ version does not tell when it is: only a log that shows kernel lines around that
 - No `quarantined` line for tccd. tccd's mode: Inherit; com.apple.TCC's: `INFO PERSIST_DEFAULT`.
 - The 145 came from `log show` without `--info`, and the 23:45 look marked tccd's last line `Df`:
   they are Default lines, not Info lines kept only in memory.
-- tccd: pid 186 (system, since boot) and pid 66516 (me, since 2026-11-24 01:59).
+- tccd: pid 186 (system, since boot) and pid 66516 (console user, since 2026-11-24 01:59).
 
 For my-fda: tccd's lines are gone from the store, every subsystem of them, not merely missed by
-`process == "tccd"`: `denied`'s predicate stands. On horse they lasted about an hour this time, while
+`process == "tccd"`: `denied`'s predicate stands. On that Mac they lasted about an hour this time, while
 other processes' `com.apple.TCC` lines reach back 2d; why is not known.
 
-### 2026-12-16 23:45  #FROM:log show, sysctl kern.boottime, /var/db/diagnostics (macOS 26.5.1 25F80, horse, as root)
+### 2026-12-16 23:45  #FROM:log show, sysctl kern.boottime, /var/db/diagnostics (macOS 26.5.1 25F80, as root)
 
 - No reboot since 2026-11-23 15:55; tccd (pid 66516) ran all of 2026-12-16; disk 8% used.
 - `com.apple.TCC`: `INFO PERSIST_DEFAULT`; no logging settings file of its own.
@@ -465,7 +464,7 @@ For my-fda: on a Mac that has not rebooted, tccd's answers can be gone from the 
 while the store still holds other lines of the same day -- hence `denied`'s note on how far back
 they reach.
 
-### 2026-12-15 23:50  #FROM:/opt/homebrew/Library/Homebrew/utils/disclaim.rb, extend/os/mac/sandbox.rb, os/mac/xcode.rb (Homebrew 7.0.21, ada)
+### 2026-12-15 23:50  #FROM:/opt/homebrew/Library/Homebrew/utils/disclaim.rb, extend/os/mac/sandbox.rb, os/mac/xcode.rb (Homebrew 7.0.21)
 
 - brew starts its sandbox workers through `utils/disclaim.rb`: `posix_spawn` with
   `responsibility_spawnattrs_setdisclaim`, then `sandbox-exec` and its portable ruby --
@@ -477,7 +476,7 @@ they reach.
 For my-fda: a refusal from Homebrew's portable ruby, `via xcodebuild` or anything else
 it runs, is brew's own isolation at work; a launcher cannot reach a disclaimed worker, and
 a grant to the portable ruby (its path changes with every version) would hand every ruby
-script Full Disk Access. Seen on macado, 2026-12-15 19:24:06.
+script Full Disk Access. Observed 2026-12-15 19:24:06.
 
 ### 2026-12-10 19:23  #FROM:https://www.macbartender.com/Bartender7/release_notes/
 
