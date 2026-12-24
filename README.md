@@ -88,6 +88,17 @@ grant.
   path on the clipboard for +, Cmd-Shift-G, Cmd-V, or offers a drag into the
   list -- but only for a program the screen's user can execute: the pane
   loses any other one dragged in, without an error (macOS 27).
+- What only a person can do -- the click that grants, a removal where
+  TCC.db cannot be written -- is said as numbered actions, each complete in
+  itself: the Mac, the window, the entry, the button. The last one is Return
+  in the terminal; then the grants are read again for up to 10 s, and while
+  the entry is not as asked, my-fda says so and asks again (`s`, then
+  Return: stop, and what is left is an error):
+
+      1. On <mac>'s screen, open System Settings > Privacy & Security > Full Disk Access.
+      2. In the list, click the entry named tool.
+      3. Click the - button below the list.
+      4. Back in the terminal running my-fda, press Return.
 
 ## Commands
 
@@ -258,9 +269,9 @@ selection goes through the pipe `list` is made for:
   the machine allows: an app id through `tccutil`, macOS's own command,
   which knows installed apps only; the rest -- paths, and apps tccutil does
   not know, such as a GONE one -- through sqlite in one transaction where
-  TCC.db can be written, else my-fda opens the pane and names each one as
-  the pane does (a path's file name, an app's `.app` name) to take away
-  with "-". A GONE app neither tccutil nor sqlite can take stays, said
+  TCC.db can be written, else by hand in the pane, which my-fda opens,
+  naming each entry as the pane does (a path's file name, an app's `.app`
+  name); `-V` shows the refused write. A GONE app neither tccutil nor sqlite can take stays, said
   once: the pane does not show it either, and it applies to nothing --
   `list` says so too (`GONE: stays`, not `-> remove`), from
   `TCC_DB_WRITABLE`, which `my-fda --install` records -- `list` never writes

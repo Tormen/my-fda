@@ -36,6 +36,8 @@ SERVICE_ES="kTCCServiceEndpointSecurityClient"
 WORK=""
 PHASE="starting -- nothing was changed"
 TTY="/dev/tty"       # where a wait reads its Return (the tests point it elsewhere)
+RECHECK_S=10         # after a Return, how long the grants are read again before the question comes again
+MAC=$(uname -n); MAC=${MAC%%.*}   # the Mac a hand instruction names: the terminal may be an ssh login from another
 
 err() { # <code> [text]
   _c="$1"; shift
@@ -275,7 +277,11 @@ GRANTS -- the "+" and "-" of System Settings > Full Disk Access
                 switch it on there -- then checks that it is on. Where
                 TCC.db cannot be written: shows PATH in Finder and puts it
                 on the clipboard, for +, Cmd-Shift-G, Cmd-V. An app
-                (.app) is granted under its bundle id, as the pane does
+                (.app) is granted under its bundle id, as the pane does.
+                The actions are numbered, the last is Return in the
+                terminal: then the grants are read again for up to $RECHECK_S s,
+                and while PATH is not on, the question comes again (s, then
+                Return: stop)
   remove [<ID>...] [go]
                 "-": shows the grants it would take away; with go, takes them
                 away. IDs as arguments, or one per line on stdin (the first
@@ -292,7 +298,8 @@ GRANTS -- the "+" and "-" of System Settings > Full Disk Access
                 Every change first backs up TCC.db (BACKUP_DIR). An app id
                 goes through tccutil (installed apps only); the rest through
                 sqlite where TCC.db can be written, else the pane opens with
-                the names to take away with "-". A GONE app neither can
+                numbered actions, each naming the entry to take away with
+                "-", and the same wait as add's. A GONE app neither can
                 take stays, said once: the pane does not show it, and it
                 applies to nothing. Then the grants are read again, and
                 anything else still there is an error. reset is tccutil's
@@ -779,7 +786,8 @@ grants_to() { # <FILE> [<SERVICE>|all]
        case "$(printf '%s' "$SERVICE" | tr '[:upper:]' '[:lower:]')" in *"$_gl"*) ;; *) _gm=0 ;; esac ;;
   esac
   _gq="select service, client_type, client, auth_value, datetime(last_modified,'unixepoch','localtime'), 'system' from access where $_gw order by client, service;"
-  if ! "$c_sqlite3" -readonly -separator "$TAB" "$TCC_DB" "$_gq" > "$WORK/rows" 2> "$WORK/rows.err"; then
+  # .timeout: a hand instruction's wait reads just while macOS writes the change
+  if ! "$c_sqlite3" -readonly -cmd ".timeout 2000" -separator "$TAB" "$TCC_DB" "$_gq" > "$WORK/rows" 2> "$WORK/rows.err"; then
     _e=$(cat "$WORK/rows.err")
     open_refused "$_e" && err 00025 "cannot read '$TCC_DB' ($_e) -- the Terminal running this needs Full Disk Access itself"
     err 00026 "sqlite3 failed on '$TCC_DB': $_e"
@@ -979,7 +987,7 @@ take_away() { # <FILE>
   awk -F '\t' 'FILENAME == ARGV[1] { a[$1] = 1; next } FILENAME == ARGV[2] { k[$1] = 1; next } !($1 in a) && !($1 in k)' \
     "$WORK/after" "$1" "$WORK/before" > "$WORK/other"
   if [ -s "$WORK/other" ]; then
-    say " >>> taken away too, though NOT asked for -- add it back in System Settings if it should stay:"
+    say " >>> taken away too, though NOT asked for -- '$US add <PATH>' gives back what should stay:"
     render < "$WORK/other" | sed 's/^/    /'
   fi
   if [ "$REMAINING" != "0" ]; then
@@ -1009,30 +1017,64 @@ as_screen_user() { # <command...>
 }
 gui_open() { as_screen_user "$c_open" "$@"; }   # <open args...>
 
-# Where TCC.db cannot be written: open the pane, name exactly what to take
-# away with "-", and wait for it when someone is at the keyboard.
-# Each one by the name the pane shows -- not the client, which it does not:
-# a path by its file name, an app by its .app name. One short line each, so
-# the rows shown above are not repeated.
+# Where TCC.db cannot be written: open the pane, say each action of the hand
+# removal in full -- the Mac, the window, the entry, the button -- and wait
+# until the entries are gone when someone is at the keyboard.
 guide_removal() { # <FILE>
-  _n=$(wc -l < "$1" | tr -d ' ')
-  say " >>> TCC.db cannot be written here -- macOS refuses it, even for root [sqlite: $(tr '\n' ' ' < "$WORK/probe")]"
-  say "    > take these $_n grant(s) away by hand -- System Settings > Full Disk Access, find the name, select it, then -:"
-  pane_names < "$1"
-  guide_wait
+  [ "$VRB" = "1" ] && say " >>> TCC.db cannot be written -- macOS refuses, even for root [sqlite: $(tr '\n' ' ' < "$WORK/probe")]"
+  open_pane
+  first_step
+  pane_names < "$1" > "$WORK/names"
+  while IFS="$TAB" read -r _name _state _note; do
+    step "In the list, click the entry named $_name$_note."
+    step "Click the - button below the list."
+  done < "$WORK/names"
+  if have_tty; then
+    PHASE="waiting for grants to be taken away by hand -- TCC.db backup: $BACKUP_FILE; '$US list' shows what is gone"
+    guide_wait hand_gone say_hand_left
+  else
+    # No terminal: what is counted next is counted NOW, before anyone could
+    # take a grant away. An unattended run has no terminal (observed 2026-12-08
+    # 22:09: counted "remaining 1" in the same second).
+    NO_WAIT="; not waited for: no terminal ($TTY) -- run $US where someone can press Return (a rollout step: step_on_terminal $US ...)"
+    say "    > nobody to wait for: no terminal ($TTY) -- what is left is counted now"
+  fi
 }
 
-# Classified lines on stdin -> "   > <name in the pane>   [<ID>]".
+# Is every grant to be taken away by hand gone? What is left: $WORK/hand-left.
+hand_gone() { still_there "$WORK/byhand" > "$WORK/hand-left"; [ ! -s "$WORK/hand-left" ]; }
+say_hand_left() {
+  pane_names < "$WORK/hand-left" > "$WORK/names"
+  while IFS="$TAB" read -r _name _state _note; do
+    # switched off is not taken away: a row still there says which one it is
+    case "$_state" in "allowed[2]") _state="still switched on in" ;; *) _state="still in" ;; esac
+    say "    > $_name is $_state $MAC's Full Disk Access list$_note. Click $_name, then the - button below the list."
+  done < "$WORK/names"
+}
+
+# Classified lines on stdin -> <name in the pane> TAB <state> TAB <note>. The
+# name is the one the pane shows, not the client: a path's file name, an app's
+# .app name.
 pane_names() {
-  awk -F '\t' '{
-    n = ($2 == "1") ? $3 : $7
-    if (n == "-") n = $3 " (app gone: probably not in the pane)"
+  awk -F '\t' -v mac="$MAC" '{
+    n = ($2 == "1") ? $3 : $7; note = ""
+    if (n == "-") { n = $3; note = " (no such app found on " mac ": the list may not show " n ")" }
     else sub(/.*\//, "", n)
-    printf "      %s   [%s]\n", n, $1
+    printf "%s\t%s\t%s\n", n, $4, note
   }'
 }
 
-# The rest of the hand removal: open the pane, then wait at the keyboard.
+# The numbered actions of a hand instruction. Each is read on its own, so each
+# names what it is about: no "it", "this" or "there".
+STEP_NR=0
+step() { STEP_NR=$((STEP_NR + 1)); say "    $STEP_NR. $*"; }
+first_step() {
+  STEP_NR=0
+  say " >>> to do by hand in System Settings on $MAC:"
+  step "On $MAC's screen, open System Settings > Privacy & Security > Full Disk Access."
+}
+open_pane() { gui_open "$FDA_PANE_URL" || warn "    > $US could not open System Settings on $MAC ($FDA_PANE_URL) -- step 1 is yours"; }
+
 # Is someone at a terminal to press Return? Asked of the terminal itself, not
 # of stdin: `my-fda list | ... | my-fda remove go` has its IDs on stdin and
 # still a person in front of it (2026-10-27: a step piping the IDs skipped
@@ -1040,19 +1082,27 @@ pane_names() {
 # In a subshell: a failed redirection on : (a special builtin) ends dash itself.
 have_tty() { ( : < "$TTY" ) 2> /dev/null; }
 
-guide_wait() {
-  gui_open "$FDA_PANE_URL" || warn "    > could not open the pane ($FDA_PANE_URL) -- open it by hand"
-  if have_tty; then
-    PHASE="waiting for grants to be taken away by hand -- TCC.db backup: $BACKUP_FILE; '$US list' shows what is gone"
-    printf '    > press Return when they are gone: '
-    read -r _x < "$TTY"
-  else
-    # No terminal: what is counted next is counted NOW, before anyone could
-    # take a grant away. An unattended run has no terminal (observed 2026-12-08
-    # 22:09: counted "remaining 1" in the same second).
-    NO_WAIT="; not waited for: no terminal ($TTY) -- run it where someone can press Return (a rollout step: step_on_terminal $US ...)"
-    say "    > nobody to wait for: no terminal ($TTY) -- what is left is counted now"
-  fi
+# The last action: Return in the terminal. Then <CHECK>, a function that reads
+# the grants again, for up to RECHECK_S seconds -- the list on the screen may
+# be ahead of TCC.db -- and while it fails <SAY_LEFT>, a function that says
+# what is still to do, and the question again. 0 once <CHECK> succeeds; 1 with
+# NO_WAIT set when the person stops (s) or the terminal has no more input.
+# The terminal is opened ONCE, so what was typed is never read twice.
+guide_wait() { # <CHECK> <SAY_LEFT>
+  printf '    %s. Back in the terminal running %s, press Return. ' "$((STEP_NR + 1))" "$US"
+  while :; do
+    read -r _key <&3 || { echo; NO_WAIT="; stopped: no more input from $TTY"; return 1; }
+    case "$_key" in s|S) NO_WAIT="; stopped with s"; return 1 ;; esac
+    "$1" && return 0
+    say "    > reading $MAC's Full Disk Access list again, for up to $RECHECK_S s"
+    _end=$(($("$c_date" +%s) + RECHECK_S))
+    while [ "$("$c_date" +%s)" -lt "$_end" ]; do
+      sleep 1
+      "$1" && return 0
+    done
+    "$2"
+    printf '    > In the terminal running %s, press Return -- or s, then Return, to stop. ' "$US"
+  done 3< "$TTY"
 }
 
 # Delete the grants listed in <FILE> with sqlite: ONE transaction, a count
@@ -1199,35 +1249,49 @@ cmd_add() { # <PATH>
     msg "    > $_p put into the list, switched OFF [TCC.db backup: $BACKUP_FILE]"
   fi
   gui_open "$FDA_PANE_URL" || err 00057 "could not open the Full Disk Access pane ($FDA_PANE_URL)"
+  _add_n=${_p##*/}
+  _plus="Click the + button below the list, press Cmd-Shift-G, type $_p, press Return"
   if [ "$_listed" = "1" ]; then
-    say " >>> Full Disk Access is open: switch ${_p##*/} ON there"
+    first_step
+    step "In the list, switch on the entry named $_add_n."
   else
     gui_open -R "$_p" || err 00058 "could not show '$_p' in Finder"
-    say " >>> Full Disk Access is open, and $_p is selected in Finder (TCC.db cannot be written here):"
+    [ "$VRB" = "1" ] && say " >>> TCC.db cannot be written -- $_add_n is not in the list yet [sqlite: $(tr '\n' ' ' < "$WORK/probe")]"
+    first_step
     # The pane silently loses a dragged-in program the screen's user cannot
     # execute (macOS 27, 2026-10-26: 744 lost, 755 taken); + takes it.
     if printf '%s' "$_p" | as_screen_user "$c_pbcopy" > /dev/null 2>&1; then
-      _plus="+, then Cmd-Shift-G, Cmd-V, Return -- the path is on the clipboard"
-    else
-      _plus="+, then Cmd-Shift-G, paste the path, Return"
+      _plus="Click the + button below the list, then press Cmd-Shift-G, Cmd-V, Return [clipboard: $_p]"
     fi
     if screen_user_can x "$_p"; then
-      say "    > drag it into the list -- or $_plus"
+      step "Drag $_add_n from the Finder window into the list. Or: $_plus."
     else
-      say "    > $_plus"
-      say "    > (not by drag: the pane loses a program $SCREEN_USER cannot execute)"
+      step "$_plus."
+      say "       (dragging $_add_n fails: System Settings loses a program $SCREEN_USER cannot execute)"
     fi
+    step "In the list, make sure the entry named $_add_n is switched on."
   fi
   if have_tty; then
     PHASE="waiting for the grant to be switched on"
-    printf '    > press Return when it is ON: '
-    read -r _x < "$TTY"
-    grants_to "$WORK/all"
-    awk -F '\t' -v t="$_add_t" -v c="$_add_c" '$2 == t && $3 == c && $4 == "allowed[2]"' "$WORK/all" > "$WORK/row"
-    [ -s "$WORK/row" ] || err 00059 "'$_add_c' is not in the list as allowed yet [grants $(wc -l < "$WORK/all" | tr -d ' ')] -- add it with + and switch it on, then $US list"
+    NO_WAIT=""
+    guide_wait add_is_on say_add_left || add_is_on \
+      || err 00059 "$_add_n is not switched on in $MAC's Full Disk Access list [grants $(wc -l < "$WORK/all" | tr -d ' ')]$NO_WAIT -- once $_add_n is switched on: $US list"
     msg "granted:"; render < "$WORK/row" | sed 's/^/    /'
   else
     say "--> then check: $US list"
+  fi
+}
+# Is what cmd_add adds allowed now? Its row, allowed or not: $WORK/row.
+add_is_on() {
+  grants_to "$WORK/all"
+  awk -F '\t' -v t="$_add_t" -v c="$_add_c" '$2 == t && $3 == c' "$WORK/all" > "$WORK/row"
+  [ "$(cut -f 4 "$WORK/row")" = "allowed[2]" ]
+}
+say_add_left() {
+  if [ -s "$WORK/row" ]; then
+    say "    > $_add_n is in $MAC's Full Disk Access list, but not switched on [$(cut -f 4 "$WORK/row")]. Switch on the entry named $_add_n."
+  else
+    say "    > $_add_n is not in $MAC's Full Disk Access list. $_plus, then switch on the entry named $_add_n."
   fi
 }
 
@@ -1342,8 +1406,8 @@ cmd_reset() { # [go]
   _k=$(wc -l < "$WORK/all" | tr -d ' ')
   if [ "$_k" = "0" ]; then msg "no grants -- nothing to reset"; return 0; fi
   render < "$WORK/all"
-  say " >>> this takes away ALL $_k grant(s) -- the Terminal running this loses its grant too:"
-  say "    > give that one back first (System Settings > Full Disk Access), then $US list"
+  say " >>> reset takes away ALL $_k grant(s), the grant of the Terminal running $US too:"
+  say "    > after the reset, first give the Terminal Full Disk Access again on $MAC, in System Settings > Privacy & Security > Full Disk Access, then $US list"
   if [ "$_go" = "0" ]; then
     say "--> nothing changed -- '$US reset go' does it"
     return 0
@@ -1359,12 +1423,12 @@ cmd_reset() { # [go]
   "$c_tccutil" reset SystemPolicyAllFiles < /dev/null > "$WORK/tccutil.out" 2>&1; _rc=$?
   [ "$_rc" = "0" ] || err 00071 "tccutil reset SystemPolicyAllFiles failed [rc $_rc]: $(cat "$WORK/tccutil.out") -- backup: $BACKUP_FILE"
   msg "took away all $_k grant(s) [tccutil rc $_rc] -- TCC.db backup: $BACKUP_FILE, the list: $_l"
-  msg "    > not checked here: this Terminal lost its grant too -- give it back, then $US list"
+  msg "    > not checked here: the Terminal running $US lost its grant too -- give the Terminal Full Disk Access again on $MAC, in System Settings > Privacy & Security > Full Disk Access, then $US list"
   msg " >>> to give back what had been allowed:"
   awk -F '\t' '$4 == "allowed[2]" && $5 !~ /^GONE/' "$WORK/all" > "$WORK/back"
   while IFS="$TAB" read -r _i _t _c _rest; do
     if [ "$_t" = "1" ]; then msg "    > $US add $_c"
-    else msg "    > $_c: System Settings > Full Disk Access, +, the app"; fi
+    else msg "    > $_c: System Settings > Privacy & Security > Full Disk Access on $MAC, the + button, the app $_c"; fi
   done < "$WORK/back"
 }
 
@@ -2748,6 +2812,7 @@ t_world() {
   VRB=0; QUIET=0; BACKUP_STAMP=""
   TTY="$T_DIR/no-terminal"   # none, so no test waits for a Return -- unless it gives one
   LAUNCHER_UID=$(id -u)   # the launchers built here run for the tester
+  MAC="testmac"; RECHECK_S=1   # the Mac's name in the hand instructions; no long wait for a row that stays
 }
 # The stub commands, written ONCE per run into <DIR>: macOS checks every NEW
 # executable on its first run, through a service all blocks share (100 ms
@@ -2948,7 +3013,97 @@ t_guided_removal_waits_though_the_ids_come_from_a_pipe() {
   printf '\n' > "$T_DIR/terminal"; TTY="$T_DIR/terminal"     # a person who presses Return
   _o=$(printf '%s\n' "$(t_id 1 "$T_DIR/bin/tool")" | cmd_remove go 2>&1)
   chmod 644 "$TCC_DB"
-  case "$_o" in *"press Return when they are gone"*) t_pass ;; *) t_fail "no wait: '$_o'" ;; esac
+  case "$_o" in *"press Return."*"stopped: no more input"*) t_pass ;; *) t_fail "no wait: '$_o'" ;; esac
+}
+# The case seen (2026-12-24 13:27, my-fda remove <ID> go for one path, at a real
+# terminal): "take these 1 grant(s) away by hand -- ... find the name, select
+# it, then -:" and "press Return when they are gone:" -- the person had to ask
+# what to select. Each action names the Mac, the window, the entry, the button.
+t_hand_removal_says_each_action_in_full() {
+  [ "$(id -u)" = "0" ] && { echo "  SKIP  $T_NAME -- root writes a read-only file"; t_pass; return; }
+  t_grant 1 "$T_DIR/bin/tool"; chmod 444 "$TCC_DB"
+  printf 's\n' > "$T_DIR/terminal"; TTY="$T_DIR/terminal"
+  _o=$(cmd_remove "$(t_id 1 "$T_DIR/bin/tool")" go 2>/dev/null)
+  _v=$( (VRB=1; cmd_remove "$(t_id 1 "$T_DIR/bin/tool")" go) 2>/dev/null)
+  chmod 644 "$TCC_DB"
+  _g=$(printf '%s\n' "$_o" | sed -n '/^ >>> /,$p')
+  _want=" >>> to do by hand in System Settings on testmac:
+    1. On testmac's screen, open System Settings > Privacy & Security > Full Disk Access.
+    2. In the list, click the entry named tool.
+    3. Click the - button below the list.
+    4. Back in the terminal running $US, press Return. "
+  case "$_g" in "$_want"*) ;; *) t_fail "got '$_g'"; return ;; esac
+  case "$_o" in *"cannot be written"*) t_fail "the refused write is said without -V: '$_o'"; return ;; esac
+  case "$_v" in *"TCC.db cannot be written"*"[sqlite: "*"1. On testmac's"*) t_pass ;; *) t_fail "-V: '$_v'" ;; esac
+}
+# No hand instruction leans on a word whose meaning stands somewhere else --
+# the question asked again and add's included.
+t_hand_instructions_point_at_nothing() {
+  [ "$(id -u)" = "0" ] && { echo "  SKIP  $T_NAME -- root writes a read-only file"; t_pass; return; }
+  t_grant 1 "$T_DIR/bin/tool"; chmod 755 "$T_DIR/bin/tool"; : > "$T_DIR/bin/other"; chmod 755 "$T_DIR/bin/other"
+  chmod 444 "$TCC_DB"; RECHECK_S=0
+  _o=""
+  for _tk in removed added; do
+    printf '\ns\n' > "$T_DIR/terminal"; TTY="$T_DIR/terminal"
+    case "$_tk" in
+      removed) _g=$(cmd_remove "$(t_id 1 "$T_DIR/bin/tool")" go 2>/dev/null) ;;
+      added) _g=$(cmd_add "$T_DIR/bin/other" 2>/dev/null) ;;
+    esac
+    case "$_g" in *"press Return."*"or s, then Return, to stop."*) ;; *) chmod 644 "$TCC_DB"; t_fail "$_tk: not asked again: '$_g'"; return ;; esac
+    _o="$_o
+$(printf '%s\n' "$_g" | sed -n '/^ >>> to do/,$p')"
+  done
+  chmod 644 "$TCC_DB"
+  _b=$(printf '%s\n' "$_o" | grep -iwE 'it|they|them|these|this|that|there|grant\(s\)')
+  if [ -z "$_b" ]; then t_pass; else t_fail "'$_b'"; fi
+}
+# The case seen (2026-12-24 13:29): the entry was taken away in the pane, Return
+# pressed, and the run ended "1 grant(s) still there [... remaining 1]". Here
+# TCC.db loses the row 3 s AFTER the Return: read again, not failed.
+t_hand_removal_waits_for_a_row_that_goes_after_return() {
+  [ "$(id -u)" = "0" ] && { echo "  SKIP  $T_NAME -- root writes a read-only file"; t_pass; return; }
+  t_grant 1 "$T_DIR/bin/tool"; chmod 444 "$TCC_DB"; RECHECK_S=10
+  printf '\n' > "$T_DIR/terminal"; TTY="$T_DIR/terminal"
+  # shellcheck disable=SC2329,SC2317  # called by open_pane, in this subshell
+  _o=$( gui_open() { ( sleep 3; chmod 644 "$TCC_DB"; "$c_sqlite3" "$TCC_DB" "delete from access;" ) > /dev/null 2>&1 & }
+        cmd_remove "$(t_id 1 "$T_DIR/bin/tool")" go 2>&1 ); _rc=$?
+  chmod 644 "$TCC_DB"
+  case "$_rc|$_o" in
+    *"to stop."*) t_fail "asked again: '$_o'" ;;
+    "0|"*"list again, for up to 10 s"*"removed 1 of 1 grant(s) [tccutil 0, sqlite 0, by hand 1, stay 0; remaining 0]"*) t_pass ;;
+    *) t_fail "rc $_rc '$_o'" ;;
+  esac
+}
+# A row that stays: the question comes again and names it -- as switched off,
+# where the person switched it off instead of taking it away -- until s.
+t_hand_removal_asks_again_for_a_row_that_stays() {
+  [ "$(id -u)" = "0" ] && { echo "  SKIP  $T_NAME -- root writes a read-only file"; t_pass; return; }
+  t_grant 1 "$T_DIR/bin/tool"; t_grant 1 "$T_DIR/bin/my tool" 0; chmod 444 "$TCC_DB"
+  printf '\n\ns\nnever read\n' > "$T_DIR/terminal"; TTY="$T_DIR/terminal"
+  _o=$(cmd_remove "$(t_id 1 "$T_DIR/bin/tool")" "$(t_id 1 "$T_DIR/bin/my tool")" go 2>&1); _rc=$?
+  chmod 644 "$TCC_DB"
+  _n=$(printf '%s\n' "$_o" | grep -c "tool is still switched on in testmac's Full Disk Access list. Click tool, then the - button below the list.")
+  _m=$(printf '%s\n' "$_o" | grep -c "my tool is still in testmac's Full Disk Access list. Click my tool, then the - button below the list.")
+  case "$_rc|$_n|$_m|$_o" in
+    "1|2|2|"*"press Return -- or s, then Return, to stop."*"2 grant(s) still there"*"remaining 2]; stopped with s"*) t_pass ;;
+    *) t_fail "rc $_rc, said $_n and $_m times, '$_o'" ;;
+  esac
+}
+# add's counterpart: switched on 2 s after the Return -> granted; never
+# switched on -> asked again, and s ends in the error.
+t_add_waits_and_asks_again_until_switched_on() {
+  printf '\n' > "$T_DIR/terminal"; TTY="$T_DIR/terminal"; RECHECK_S=10
+  # shellcheck disable=SC2329,SC2317  # called by cmd_add, in this subshell
+  _o=$( gui_open() { ( sleep 2; "$c_sqlite3" "$TCC_DB" "update access set auth_value=2;" ) > /dev/null 2>&1 & }
+        cmd_add "$T_DIR/bin/tool" 2>&1 ); _rc=$?
+  case "$_rc|$_o" in *"to stop."*) t_fail "asked again: '$_o'"; return ;; "0|"*"3. Back in the terminal running $US, press Return."*"granted:"*) ;; *) t_fail "late: rc $_rc '$_o'"; return ;; esac
+  "$c_sqlite3" "$TCC_DB" "update access set auth_value=0;"
+  printf '\ns\n' > "$T_DIR/terminal"; RECHECK_S=1
+  _o=$(cmd_add "$T_DIR/bin/tool" 2>&1); _rc=$?
+  case "$_rc|$_o" in
+    "1|"*"tool is in testmac's Full Disk Access list, but not switched on [denied[0]]. Switch on the entry named tool."*"to stop."*"tool is not switched on in testmac"*"stopped with s"*) t_pass ;;
+    *) t_fail "stays off: rc $_rc '$_o'" ;;
+  esac
 }
 # A REAL SIGINT at the wait for a Return. A test block runs in the background,
 # where dash ignores SIGINT for good, so the run is a fresh process (perl puts
@@ -3016,7 +3171,7 @@ t_readonly_db_guides_and_fails() {
   _pane=$(cat "$T_DIR/stub/open.log" 2>/dev/null)
   _shown=$(printf '%s\n' "$_o" | grep -c "^[0-9a-f]\{6\}${TAB}com.vanished.app")
   if [ "$_rc" != "0" ] && [ "$(t_count)" = "2" ] && [ "$_pane" = "x-test-pane" ] && [ "$_shown" = "1" ] \
-     && case "$_o" in *"these stay"*"com.vanished.app"*"take these 1 grant(s) away by hand"*"1 grant(s) still there [tccutil 0, sqlite 0, by hand 0, stay 1; remaining 1]"*) true ;; *) false ;; esac
+     && case "$_o" in *"these stay"*"com.vanished.app"*"click the entry named nope."*"1 grant(s) still there [tccutil 0, sqlite 0, by hand 0, stay 1; remaining 1]"*) true ;; *) false ;; esac
   then t_pass; else t_fail "rc $_rc count $(t_count) pane '$_pane' shown $_shown, '$_o'"; fi
 }
 t_by_hand_the_wrong_row_is_said_and_fails() {
@@ -3024,8 +3179,9 @@ t_by_hand_the_wrong_row_is_said_and_fails() {
   t_grant 1 "$T_DIR/nope"; t_grant 1 "$T_DIR/bin/tool"
   chmod 444 "$TCC_DB"
   # the person at the pane takes away the OTHER row
-  # shellcheck disable=SC2329,SC2317  # called by take_away, in this subshell
-  _o=$( guide_wait() { chmod 644 "$TCC_DB"; "$c_sqlite3" "$TCC_DB" "delete from access where client='$T_DIR/bin/tool';"; chmod 444 "$TCC_DB"; }
+  # shellcheck disable=SC2329,SC2317  # called by open_pane, in this subshell
+  printf '\n' > "$T_DIR/terminal"; TTY="$T_DIR/terminal"
+  _o=$( gui_open() { chmod 644 "$TCC_DB"; "$c_sqlite3" "$TCC_DB" "delete from access where client='$T_DIR/bin/tool';"; chmod 444 "$TCC_DB"; }
         cmd_cleanup go < /dev/null 2>&1 ); _rc=$?
   chmod 644 "$TCC_DB"
   if [ "$_rc" != "0" ] && case "$_o" in *"taken away too, though NOT asked for"*"$T_DIR/bin/tool"*"still there"*) true ;; *) false ;; esac
@@ -3094,10 +3250,16 @@ t_guide_names_each_grant_as_the_pane_does() {
   printf 'sqlite says no\n' > "$WORK/probe"
   { t_row 0 com.known.app 2; t_row 1 "$T_DIR/bin/my tool" 2; t_row 0 com.vanished.app 2; } | classify > "$WORK/left"
   _o=$(guide_removal "$WORK/left" < /dev/null 2>&1)
-  _want="      Known.app   [$(t_id 0 com.known.app)]
-      my tool   [$(t_id 1 "$T_DIR/bin/my tool")]
-      com.vanished.app (app gone: probably not in the pane)   [$(t_id 0 com.vanished.app)]"
-  case "$_o" in *"take these 3 grant(s) away by hand"*"$_want"*) t_pass ;; *) t_fail "got '$_o'" ;; esac
+  _want=" >>> to do by hand in System Settings on testmac:
+    1. On testmac's screen, open System Settings > Privacy & Security > Full Disk Access.
+    2. In the list, click the entry named Known.app.
+    3. Click the - button below the list.
+    4. In the list, click the entry named my tool.
+    5. Click the - button below the list.
+    6. In the list, click the entry named com.vanished.app (no such app found on testmac: the list may not show com.vanished.app).
+    7. Click the - button below the list.
+"
+  case "$_o" in "$_want"*) t_pass ;; *) t_fail "got '$_o'" ;; esac
 }
 t_cleanup_without_go_changes_nothing() {
   t_grant 1 "$T_DIR/nope"
@@ -4168,7 +4330,7 @@ t_add_lists_it_off_and_opens_only_the_pane() {
   _a=$("$c_sqlite3" "$TCC_DB" "select auth_value from access where client='$T_DIR/bin/tool' and client_type=1 and service='$SERVICE';")
   _log=$(tr '\n' '|' < "$T_DIR/stub/open.log" 2>/dev/null)
   if [ "$_a" = "0" ] && [ "$_log" = "x-test-pane|" ] && [ -n "$(ls "$BACKUP_DIR" 2>/dev/null)" ] \
-     && case "$_o" in *"switched OFF"*"switch tool ON there"*) true ;; *) false ;; esac
+     && case "$_o" in *"switched OFF"*"2. In the list, switch on the entry named tool."*) true ;; *) false ;; esac
   then t_pass; else t_fail "auth '$_a', open '$_log', '$_o'"; fi
 }
 t_add_falls_back_to_the_drag_where_tcc_is_read_only() {
@@ -4178,7 +4340,7 @@ t_add_falls_back_to_the_drag_where_tcc_is_read_only() {
   _n=$(t_count)
   _log=$(tr '\n' '|' < "$T_DIR/stub/open.log" 2>/dev/null)
   if [ "$_n" = "0" ] && [ "$_log" = "x-test-pane|-R $T_DIR/bin/tool|" ] \
-     && case "$_o" in *"drag it into the list -- or +, then Cmd-Shift-G, Cmd-V, Return -- the path is on the clipboard"*) true ;; *) false ;; esac
+     && case "$_o" in *"2. Drag tool from the Finder window into the list. Or: Click the + button below the list, then press Cmd-Shift-G, Cmd-V, Return [clipboard: $T_DIR/bin/tool]."*) true ;; *) false ;; esac
   then t_pass; else t_fail "rows $_n, open '$_log', '$_o'"; fi
 }
 # A 744 launcher (from before): the screen's user cannot execute it, and the
@@ -4188,8 +4350,8 @@ t_add_offers_no_drag_for_what_the_screen_user_cannot_execute() {
   [ "$(/bin/ls -ln /dev/console | awk '{ print $3 }')" = "$(id -u)" ] || { echo "  SKIP  $T_NAME -- the tester is not at the screen"; t_pass; return; }
   printf 'x\n' > "$HELPER_DIR/my-fda-job"; chmod 644 "$HELPER_DIR/my-fda-job"   # its owner here, without x
   _o=$(cmd_add "$HELPER_DIR/my-fda-job" < /dev/null 2>&1)
-  case "$_o" in *"drag it"*) t_fail "offers the drag: '$_o'"; return ;; esac
-  case "$_o" in *"+, then Cmd-Shift-G"*"not by drag: the pane loses a program "*" cannot execute"*) t_pass ;; *) t_fail "got '$_o'" ;; esac
+  case "$_o" in *"Drag "*) t_fail "offers the drag: '$_o'"; return ;; esac
+  case "$_o" in *"2. Click the + button below the list, then press Cmd-Shift-G"*"dragging my-fda-job fails: System Settings loses a program "*" cannot execute"*) t_pass ;; *) t_fail "got '$_o'" ;; esac
 }
 # The clipboard is the screen user's: as root, pbcopy goes through launchctl asuser.
 t_add_puts_the_path_on_the_screen_users_clipboard() {
@@ -4203,7 +4365,7 @@ t_add_puts_the_path_on_the_screen_users_clipboard() {
 t_add_claims_no_clipboard_when_the_copy_fails() {
   chmod 444 "$TCC_DB"; c_pbcopy=/usr/bin/false
   _o=$(cmd_add "$T_DIR/bin/tool" < /dev/null 2>&1)
-  case "$_o" in *clipboard*) t_fail "claims it: '$_o'" ;; *"paste the path, Return"*) t_pass ;; *) t_fail "got '$_o'" ;; esac
+  case "$_o" in *clipboard*) t_fail "claims it: '$_o'" ;; *"press Cmd-Shift-G, type $T_DIR/bin/tool, press Return"*) t_pass ;; *) t_fail "got '$_o'" ;; esac
 }
 t_listed_off_row_carries_the_code_requirement() {
   { [ -x "$c_cc" ] && "$c_xcode_select" -p > /dev/null 2>&1; } || { echo "  SKIP  $T_NAME -- no cc"; t_pass; return; }
@@ -4590,7 +4752,7 @@ t_hand_removal_without_a_terminal_says_it_did_not_wait() {
   _o=$( (cmd_destroy svc-master go) 2>&1); _rc=$?        # TTY: none (t_world)
   chmod 644 "$TCC_DB"
   case "$_rc|$_o" in
-    1*"take these 1 grant(s) away by hand"*"nobody to wait for: no terminal"*"1 grant(s) still there"*"remaining 1]; not waited for: no terminal"*"step_on_terminal $US"*) t_pass ;;
+    1*"click the entry named my-fda-svc-master."*"nobody to wait for: no terminal"*"1 grant(s) still there"*"remaining 1]; not waited for: no terminal"*"step_on_terminal $US"*) t_pass ;;
     *) t_fail "rc $_rc '$_o'" ;;
   esac
 }
@@ -4917,7 +5079,10 @@ run_list() {
                 t_remove_recommended_takes_what_list_marks_remove t_remove_recommended_refuses_ids_and_other_commands \
                 t_remove_unknown_id_changes_nothing t_remove_quote_in_client_deletes_that_one \
                 t_installed_app_goes_through_tccutil t_gone_app_falls_back_to_sqlite \
-                t_readonly_db_guides_and_fails t_guided_removal_waits_though_the_ids_come_from_a_pipe t_guide_names_each_grant_as_the_pane_does \
+                t_readonly_db_guides_and_fails t_guided_removal_waits_though_the_ids_come_from_a_pipe \
+                t_hand_removal_says_each_action_in_full t_hand_instructions_point_at_nothing \
+                t_hand_removal_waits_for_a_row_that_goes_after_return t_hand_removal_asks_again_for_a_row_that_stays \
+                t_add_waits_and_asks_again_until_switched_on t_guide_names_each_grant_as_the_pane_does \
                 t_ctrl_c_at_the_wait_ends_in_one_line_and_130 \
                 t_by_hand_the_wrong_row_is_said_and_fails \
                 t_gone_app_stays_where_nothing_can_take_it t_list_says_what_remove_does_for_a_gone_app t_extension_grant_is_listed_and_not_taken_away \
