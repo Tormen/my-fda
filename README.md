@@ -88,6 +88,11 @@ grant.
   path on the clipboard for +, Cmd-Shift-G, Cmd-V, or offers a drag into the
   list -- but only for a program the screen's user can execute: the pane
   loses any other one dragged in, without an error (macOS 27).
+- `open` is `add`'s part at the screen for a caller that guides the person
+  itself, such as a rollout step: the pane, and for a client not listed yet
+  Finder and the clipboard. It waits for nobody, changes no grant, and knows
+  every service whose pane holds one switch per client -- so not Automation,
+  where a switch is one app controlling one other.
 - What only a person can do -- the click that grants, a removal where
   TCC.db cannot be written -- is said as numbered actions, each complete in
   itself: the Mac, the window, the entry, the button. The last one is Return
@@ -111,6 +116,9 @@ grant.
     my-fda denied --catch [<PROGRAM>] [--service <SERVICE>|all]
                                       waits for the next refusal: the refused process, its parents, its open files
     my-fda add <PATH>                 "+": lists PATH switched OFF, opens the pane -- you switch it on -- checks it
+    my-fda open [--service <SERVICE>] <CLIENT>
+                                      opens the service's pane (default: Full Disk Access), shows an unlisted CLIENT in
+                                      Finder, its path on the clipboard, and returns at once; nothing when it is on already
     my-fda remove <ID>...             "-": shows what it would take away
     my-fda remove <ID>... go          ...and takes it away
     my-fda remove --recommended [go]  every grant that list marks '-> remove'
@@ -337,7 +345,8 @@ selection goes through the pipe `list` is made for:
   `/System/Library/PrivateFrameworks/TCC.framework` (`TCCAccessCopyInformation*`)
   requires Apple's private `com.apple.private.tcc.manager` entitlement
   (checked 2026-11-30). So on macOS 27 `list --service` cannot see a user's
-  App Management row.
+  App Management row, and `open --service AppBundles` opens the pane even for
+  a client that is on.
 - **`AppDataDetailed` with no app behind the data:** on macOS 27.0
   (2026-12-02 10:30), `sandboxd` checked
   `kTCCServiceSystemPolicyAppDataDetailed` for subprocesses started by a
@@ -437,6 +446,15 @@ so that test starts a fresh process through perl, which puts SIGINT back to
 its default (skipped without perl).
 
 ## Learned
+
+### 2026-12-27 11:31  #FROM:/System/Library/ExtensionKit/Extensions/SecurityPrivacyExtension.appex (macOS 27.0, build 26A428)
+
+Its `TCCServiceList.plist` gives a service's pane as `revealElementKeyName`, the part after the `?` of the
+pane's URL: `SystemPolicyAppBundles` is `Privacy_AppBundles`, `Willow` is `Privacy_HomeKit`. It gives none for
+Accessibility, Calendar, Camera, Microphone, Photos, ScreenCapture, AudioCapture, DeveloperTool and the folder
+and volume services: their `Privacy_...` strings stand in the extension's binary, and `panes()` pairs them by
+name (inferred, not opened one by one). `Localizable.loctable` has the names shown: on macOS 27 the
+Accessibility pane is called "Device Control and Data Access".
 
 ### 2026-12-26 02:50  #FROM:ps, ls and kill on a Mac whose external drives hung (as root)
 

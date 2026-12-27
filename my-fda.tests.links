@@ -5,6 +5,7 @@ launcher	t_denied_catch_takes_no_window_and_goes_with_denied_only	runs my-fda as
 launcher	t_denied_selects_the_services	runs my-fda as a program: the option checks and the dispatch are the launcher's lines
 launcher	t_denied_since_reads_from_a_local_time	runs my-fda as a program: the option checks and the dispatch are the launcher's lines
 launcher	t_denied_until_ends_a_since_window	runs my-fda as a program: the option checks and the dispatch are the launcher's lines
+launcher	t_open_refuses_a_service_that_is_not_one	runs my-fda as a program: the option checks and the dispatch are the launcher's lines
 launcher	t_create_user_refuses_what_it_must	runs my-fda as a program: the option checks and the dispatch are the launcher's lines
 launcher	t_create_group_refuses_what_it_must	runs my-fda as a program: the option checks and the dispatch are the launcher's lines
 launcher	t_list_refuses_without_root	runs my-fda as a program: the option checks and the dispatch are the launcher's lines
