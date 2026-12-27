@@ -251,6 +251,25 @@ selection goes through the pipe `list` is made for:
   be gone within hours on a Mac that never rebooted (observed on macOS 26.5.1,
   2026-12-16: a 30d look whose first answer was minutes old; see Learned), or
   the Mac was off.
+- **A permission dialog nobody answered** is a row of `denied` and a note of
+  `status`, for as long as it is open, whatever the window:
+
+      /usr/local/libexec/my-fda-job  SystemPolicyRemovableVolumes  no answer[dialog open]  tccd -  1x  last 2026-12-24 16:58:25 ...
+
+  `last` is since when it is open; the row's end says where to click. While it
+  waits, a drive can hang for every program (`ls` of the volume ends in
+  "Interrupted system call"), with nothing in any log of theirs. Found by the
+  program that shows such dialogs, `UserNotificationCenter`: with none running
+  the log is not read for it. Who asked is in tccd's lines of the hour after
+  that program's start; when they are gone from the log, `denied` says that a
+  dialog is open and since when, and names nobody.
+- **`TELL_COMMAND`** (config, empty by default) tells you of such a row: a
+  shell command that `denied`, as root, runs with one line of text as its last
+  argument -- `<Mac>'s screen shows a permission dialog since 12-24 16:58. Do:
+  answer my-fda-job's dialog there` -- once per dialog, when it has been open
+  for 5 minutes. What was told is in `$BACKUP_DIR/dialogs.told`; a command that
+  failed is said in the row and run again by the next `denied`. Nothing in
+  my-fda runs `denied` by itself: a scheduled job of yours does.
 - **Without Full Disk Access** -- a LaunchDaemon's run -- `denied` still
   reads the log; the grants it cannot read are named in one line, and what
   to do is then from the log alone. `-Q` prints the lines alone.
@@ -409,6 +428,13 @@ so that test starts a fresh process through perl, which puts SIGINT back to
 its default (skipped without perl).
 
 ## Learned
+
+### 2026-12-26 02:50  #FROM:ps, ls and kill on a Mac whose external drives hung (as root)
+
+`UserNotificationCenter` had been running since 2026-12-24 16:58:25, the second a launcher without a grant
+first opened a path on an external drive: macOS had asked, and nobody had answered. `ls` of that volume
+ended after 21 s with "Interrupted system call", in every program, 34 hours later. `kill -9` of `sandboxd`
+freed the drive; it ignored TERM.
 
 ### 2026-12-23 13:53  #FROM:log show around 81 blocked reads per Mac, as a root launchd job without a grant (macOS 26.5.1, macOS 26.7.1 and macOS 27.0)
 

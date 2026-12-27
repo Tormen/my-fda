@@ -26,6 +26,9 @@ SERVICE_SEL=""       # denied --service: "" = DENIED_SERVICES, all, or a part of
 SITE_CONF="/LINKS/default/site.conf"   # the ONE site path in this tool: read_site
 SINCE_ARG=""         # denied --since: the local time its window starts at, or ""
 UNTIL_ARG=""         # denied --until: the local time a --since window ends at, or ""
+# The program that shows macOS's permission dialogs, as the user at the screen.
+DIALOG_PROGRAM="/System/Library/CoreServices/UserNotificationCenter.app/Contents/MacOS/UserNotificationCenter"
+TELL_AFTER_S=300     # how long a permission dialog stays open before TELL_COMMAND is run for it
 TO_REMOVE="-> remove" # list's mark on a grant to take away -- remove --recommended selects on it
 LAUNCHER_UID=0       # the only uid a launcher runs under: root (the tests set their own)
 TAB=$(printf '\t')
@@ -247,6 +250,14 @@ GRANTS -- the "+" and "-" of System Settings > Full Disk Access
                 An app (a bundle id) is pointed at the pane, a program at
                 a launcher. DENIED_IGNORE names programs to leave out
                 (counted, -V shows them; -Q leaves them out too).
+                A permission dialog nobody answered can block a drive for
+                every program: one open now is a row too, whatever the
+                window -- the program that asked, the service, no
+                answer[dialog open], last: since when -- with where to
+                click. When the log names nobody who asked, the summary says
+                that a dialog is open and since when. Run as root, it tells
+                TELL_COMMAND (config) of each such row, once, when the
+                dialog has been open for $((TELL_AFTER_S / 60)) minutes.
                 The summary says how far back the log's tccd answers
                 reach when the first came over an hour after the window
                 began: what was refused before it cannot be told.
@@ -334,7 +345,8 @@ LAUNCHERS -- /Library/PrivilegedHelperTools/my-fda-<NAME>, root:wheel 755,
                 each launcher: its target, whether it is current[<source>]
                 or STALE (built from another launcher source than create
                 builds now), its grant, the LaunchDaemon (or, built --agent,
-                its user's LaunchAgent) that runs it
+                its user's LaunchAgent) that runs it, and a permission
+                dialog of it that is open now
   test <NAME>   starts that LaunchDaemon (LaunchAgent) through launchd -- the
                 only run that proves the grant (a run from a Terminal uses the
                 Terminal's)
@@ -467,6 +479,12 @@ DENIED_SERVICES="kTCCServiceSystemPolicy*"
 # with -V, left out with -Q too: file names or globs, '|' between them,
 # ignoring case, matched against the program, via and from (empty: none).
 DENIED_IGNORE=""
+
+# Tells you of a permission dialog that nobody answered: a shell command, run
+# by denied as root with one line of text added as its last argument, once per
+# dialog, when it has been open for 5 minutes (empty: nobody is told). A
+# command that fails is run again by the next denied.
+TELL_COMMAND=""
 
 # Whether TCC.db can be written here: yes, no, or empty (not known yet).
 # my-fda --install finds it out and records it in this machine'''s own
@@ -1438,7 +1456,8 @@ cmd_reset() { # [go]
 # answers: tccd_uid 0 is the system's, N that user's), AUTHREQ_CTX (the
 # service), AUTHREQ_SUBJECT (the client, as a grant names it),
 # AUTHREQ_ATTRIBUTION (the binary that touched the file, the process held
-# responsible) and AUTHREQ_RESULT (authValue, authReason). A msgID is unique
+# responsible), AUTHREQ_PROMPTING (put to the user, in a dialog) and
+# AUTHREQ_RESULT (authValue, authReason). A msgID is unique
 # only within one tccd process, and the lines of checks in flight
 # interleave: they are joined by tccd pid + msgID, never by order.
 # A check tccd could not answer has no AUTHREQ_RESULT: tccd logs
@@ -1447,7 +1466,96 @@ cmd_reset() { # [go]
 # failed", and the kernel then refuses -- "System Policy: <process>(<pid>)
 # deny(1) <operation> <path>". Its "Sandbox: ..." lines are other sandboxes'
 # and stay out.
-REFUSAL_PREDICATE='(process == "tccd" AND (eventMessage BEGINSWITH "REQUEST:" OR eventMessage BEGINSWITH "AUTHREQ_CTX" OR eventMessage BEGINSWITH "AUTHREQ_SUBJECT" OR eventMessage BEGINSWITH "AUTHREQ_ATTRIBUTION" OR eventMessage BEGINSWITH "AUTHREQ_RESULT" OR eventMessage CONTAINS "forwardMessage error")) OR (process == "sandboxd" AND eventMessage BEGINSWITH "tcc_server_message_request_authorization(") OR (process == "kernel" AND eventMessage CONTAINS "System Policy: ")'
+REFUSAL_PREDICATE='(process == "tccd" AND (eventMessage BEGINSWITH "REQUEST:" OR eventMessage BEGINSWITH "AUTHREQ_CTX" OR eventMessage BEGINSWITH "AUTHREQ_SUBJECT" OR eventMessage BEGINSWITH "AUTHREQ_ATTRIBUTION" OR eventMessage BEGINSWITH "AUTHREQ_PROMPTING" OR eventMessage BEGINSWITH "AUTHREQ_RESULT" OR eventMessage CONTAINS "forwardMessage error")) OR (process == "sandboxd" AND eventMessage BEGINSWITH "tcc_server_message_request_authorization(") OR (process == "kernel" AND eventMessage CONTAINS "System Policy: ")'
+
+# A dialog macOS shows for a check: AUTHREQ_PROMPTING, and AUTHREQ_RESULT once
+# it is answered.
+DIALOG_PREDICATE='process == "tccd" AND (eventMessage BEGINSWITH "AUTHREQ_PROMPTING" OR eventMessage BEGINSWITH "AUTHREQ_RESULT")'
+
+# The permission dialogs open on this Mac's screen, one line each into <FILE>:
+# since when, the program that asked, the service, then DIALOG_PROGRAM's pid,
+# start and user, and the pid that asked, TAB-separated. Sets _unnamed: what to
+# say of a dialog the log names nobody for, or "".
+# DIALOG_PROGRAM starts with the first dialog, in the same second, so its start
+# is where the log is read -- the hour from there on, never the days a dialog
+# can stay open -- and with no such process the log is not read at all. tccd's
+# lines can be gone from the log within hours: then the dialog is named as it
+# was when TELL_COMMAND was told of it (dialogs.told).
+open_dialogs() { # <FILE>
+  : > "$1"; _unnamed=""
+  LC_ALL=C "$c_ps" -axo pid=,lstart=,user=,comm= 2>/dev/null | grep -F "$DIALOG_PROGRAM" > "$WORK/dialog.procs"
+  while read -r _dp _d1 _d2 _d3 _d4 _d5 _du _dc; do
+    [ "$_dc" = "$DIALOG_PROGRAM" ] || continue
+    # lstart is strftime %c: "Thu Dec 24 16:58:25 2026"
+    _ds=$(LC_ALL=C "$c_date" -j -f '%a %b %d %H:%M:%S %Y' "$_d1 $_d2 $_d3 $_d4 $_d5" +%s 2>/dev/null) || continue
+    _dw=$("$c_date" -r "$_ds" '+%Y-%m-%d %H:%M:%S')
+    _de=$((_ds + 3600)); _dn=$(($("$c_date" +%s) + 1)); [ "$_de" -le "$_dn" ] || _de=$_dn
+    if "$c_log" show --style compact --start "$("$c_date" -r $((_ds - 10)) '+%Y-%m-%d %H:%M:%S')" \
+         --end "$("$c_date" -r "$_de" '+%Y-%m-%d %H:%M:%S')" --predicate "$DIALOG_PREDICATE" 2> "$WORK/dialog.err" \
+       | unanswered "$_dp" "$_dw" "$_du" > "$WORK/dialog.rows"; then
+      cat "$WORK/dialog.rows" >> "$1"
+    elif ! awk -F '\t' -v p="$_dp" -v s="$_dw" '$4 == p && $5 == s { print; f = 1 } END { exit !f }' \
+             "$BACKUP_DIR/dialogs.told" >> "$1" 2>/dev/null; then
+      _unnamed="$_unnamed; a dialog is open on $MAC's screen since $_dw [${DIALOG_PROGRAM##*/} $_dp, $_du], and the log does not name who asked: look there"
+    fi
+  done < "$WORK/dialog.procs"
+}
+
+# DIALOG_PREDICATE's lines on stdin -> open_dialogs' line for each prompt with
+# no answer after it; rc 1 when there is no prompt at all.
+unanswered() { # <pid> <start> <user>
+  awk -v p="$1" -v s="$2" -v u="$3" '
+    function key(   t, m) {
+      t = $4; sub(/^tccd\[/, "", t); sub(/:.*/, "", t)
+      m = $0; sub(/.*msgID=/, "", m); sub(/[, ].*/, "", m)
+      return t ":" m
+    }
+    function after(name,   i, r) {     # what follows name, up to the next , or }
+      i = index($0, name)
+      if (i == 0) return "?"
+      r = substr($0, i + length(name)); sub(/[,}].*/, "", r)
+      return (r == "" ? "?" : r)
+    }
+    $6 == "AUTHREQ_PROMPTING:" { k = key(); o[++n] = k; row[k] = $1 " " substr($2, 1, 8) "\t" after("subject=Sub:{") "\t" after("service=") "\t" p "\t" s "\t" u "\t" after("pid=") }
+    $6 == "AUTHREQ_RESULT:"    { delete row[key()] }
+    END { for (i = 1; i <= n; i++) if (o[i] in row) { print row[o[i]]; delete row[o[i]] }
+          exit (n == 0) }'
+}
+
+# TELL_COMMAND, for each dialog in $WORK/checks open for TELL_AFTER_S: once,
+# remembered in dialogs.told (open_dialogs' lines, those still open). Written
+# before the command runs and put in place when it succeeds: a list that cannot
+# be written tells nobody, rather than telling again and again. A failure goes
+# into the dialog's line in $WORK/checks, which denied shows.
+tell_dialogs() {
+  [ -n "$TELL_COMMAND" ] && is_root || return 0
+  _tf="$BACKUP_DIR/dialogs.told"
+  awk -F '\t' -v OFS='\t' '$12 == "dialog" { print $1, $2, $8, $13, $14, $16, $6 }' "$WORK/checks" > "$WORK/dialog.tell"
+  : > "$WORK/dialog.failed"
+  while IFS= read -r _dr; do
+    [ -r "$_tf" ] && grep -Fxe "$_dr" "$_tf" > /dev/null && continue
+    _dw=${_dr%%"$TAB"*}; _dc=${_dr#*"$TAB"}; _dc=${_dc%%"$TAB"*}
+    _ds=$("$c_date" -j -f '%Y-%m-%d %H:%M:%S' "$_dw" +%s) || continue
+    [ $(($("$c_date" +%s) - _ds)) -ge "$TELL_AFTER_S" ] || continue
+    _dl="$MAC's screen shows a permission dialog since $(printf '%.11s' "${_dw#*-}"). Do: answer $(printf '%.24s' "${_dc##*/}")'s dialog there"
+    if ! { mkdir -p "$BACKUP_DIR" && chmod 700 "$BACKUP_DIR" \
+           && { [ ! -r "$_tf" ] || awk 'FILENAME == ARGV[1] { o[$0]; next } $0 in o' "$WORK/dialogs" "$_tf"; printf '%s\n' "$_dr"; } > "$_tf.new"; } 2> "$WORK/tell.out"
+    then _dx="not told: $_tf.new cannot be written"
+    else
+      _dx=0
+      /bin/sh -c "$TELL_COMMAND \"\$1\"" my-fda "$_dl" < /dev/null > "$WORK/tell.out" 2>&1 || _dx=$?
+      if [ "$_dx" = 0 ]; then mv "$_tf.new" "$_tf"; continue; fi
+      command rm -f "$_tf.new"
+      _dx="not told: TELL_COMMAND failed [$_dx]: $(head -n 1 "$WORK/tell.out" | tr '\t' ' ')"
+    fi
+    printf '%s\t%s\n' "$_dr" "$_dx" >> "$WORK/dialog.failed"
+  done < "$WORK/dialog.tell"
+  [ -s "$WORK/dialog.failed" ] || return 0
+  awk -F '\t' -v OFS='\t' '
+    FILENAME == ARGV[1] { why[$1, $2, $3, $4] = $8; next }
+    $12 == "dialog" && (($1, $2, $8, $13) in why) { $15 = why[$1, $2, $8, $13] }
+    { print }' "$WORK/dialog.failed" "$WORK/checks" > "$WORK/checks.new" && mv "$WORK/checks.new" "$WORK/checks"
+}
 
 # What denied reads, in words -- the services and the program -- and the
 # program as it is matched: a path as macOS records it, its links followed.
@@ -1470,7 +1578,10 @@ refusal_scope() { # [PROGRAM]
 # and then for a probe the check that followed it (service, authValue,
 # authReason, tccd), for a noanswer the operation, the path, why there was
 # no answer, and the program tccd was asked about (identifier[pid] or "-"),
-# TAB-separated. via and pid are the process that touched the file,
+# TAB-separated. open_dialogs' lines, each with "dialog" and a TAB before it,
+# come out as such lines too, chosen the same way: 1 is since when, 6 the pid
+# that asked, 12 dialog, 13-16 DIALOG_PROGRAM's pid and start, "-" and user.
+# via and pid are the process that touched the file,
 # responsible the one macOS held responsible for it ("-": none, the program
 # was started with no parent macOS attributes it to); tccd is "system[0]"
 # or a user's, "alice[501]".
@@ -1734,6 +1845,11 @@ refusals() { # [catch] [PROGRAM] [counts FILE]
       forget(n)
       next
     }
+    /^dialog\t/ {
+      split($0, q, "\t"); n++; CL[n] = q[3]; SV[n] = q[4]
+      if (wanted(n)) print q[2] "\t" q[3] "\t-\t-\t-\t" q[8] "\t-\t" q[4] "\t-\t-\t-\tdialog\t" q[5] "\t" q[6] "\t-\t" q[7] "\t0"
+      forget(n); next
+    }
     $6 == "REQUEST:"             {
       u[key()] = field("tccd_uid", $0)
       p = $4; sub(/^tccd\[/, "", p); sub(/:.*/, "", p); tpu[p] = field("tccd_uid", $0)   # which tccd a tccd pid is
@@ -1873,7 +1989,7 @@ render_refusals() { # <grants FILE>
   cut -f 2 "$WORK/refused.in" | sort -u | while IFS= read -r _rc; do
     printf '%s\t%s\t%s\t%s\n' "$_rc" "$(grant_flag "$_rc")" "$(apple_daemon_flag "$_rc")" "$(app_flag "$_rc")"
   done > "$WORK/flags"
-  awk -F '\t' -v vrb="$VRB" -v us="$US" -v svc="$SERVICE" -v shells="$SHELLS" -v ps="$c_ps" '
+  awk -F '\t' -v vrb="$VRB" -v us="$US" -v svc="$SERVICE" -v shells="$SHELLS" -v ps="$c_ps" -v mac="$MAC" -v dlg="${DIALOG_PROGRAM##*/}" '
     function short(x) { sub(/^kTCCService/, "", x); return x }
     # the process r ("com.apple.dash[490]") while its pid still runs and
     # started no later than t, the refusal (a later start is the pid used
@@ -1918,7 +2034,12 @@ render_refusals() { # <grants FILE>
       apple_note = "Apple'"'"'s own, no grant: macOS refuses it routinely -- act only if a job of yours runs through it (via)"
       for (i = 1; i <= rows; i++) {
         k = o[i]; c = cl[k]; note = ""
-        if (kind[k] == "probe") {
+        if (kind[k] == "dialog") {           # q: the pid and start of the program showing it, why nobody was told, its user
+          split(pn[k], q, SUBSEP)
+          note = "a permission dialog waits on " mac "'"'"'s screen [" dlg " " q[1] ", " q[4] "]" (sv[k] ~ /SystemPolicy/ ? ", and a drive can hang for every program until it is answered" : "") ": click Allow or Don'"'"'t Allow there, at the Mac or by Screen Sharing" \
+            (sv[k] ~ /SystemPolicy/ && c ~ /\/my-fda-[^\/]*$/ ? " -- for good: " us " add " c : "") (q[3] == "-" ? "" : " -- " q[3])
+        }
+        else if (kind[k] == "probe") {
           split(pn[k], q, SUBSEP)
           note = "probe: then " short(q[1]) " allowed[" q[2] "] reason[" q[3] "] by tccd " q[4]
         }
@@ -1982,6 +2103,7 @@ render_refusals() { # <grants FILE>
         if (vrb == "1") fr[i] = (idn[k] == "-" || rs[k] == "-" ? "" : idn[k] " ") fr[i] " uid " uid[k] " pid " pid[k]
         else sub(/.*\//, "", fr[i])
         if (kind[k] == "unpaired") { st[i] = "other[kernel]"; fr[i] = "-" }
+        if (kind[k] == "dialog") st[i] = "no answer[dialog open]"
         if (kind[k] == "noanswer") {         # the answer it never got, and whom tccd was asked about
           st[i] = "no answer[" q[3] "]"; fr[i] = q[4]
           if (vrb != "1") sub(/-[0-9a-f]+\[/, "[", fr[i])   # python3-5555...[18476] -> python3[18476]
@@ -2098,13 +2220,19 @@ cmd_denied() { # [PROGRAM] [LAST]
   [ "$VRB" = "1" ] && printf ' >>> %s show --style compact %s --predicate %s\n' "$c_log" "$*" "$REFUSAL_PREDICATE"
   : > "$WORK/log.rc"; : > "$WORK/counts"
   _from=$(window_start "$@")
-  { "$c_log" show --style compact "$@" --predicate "$REFUSAL_PREDICATE" 2> "$WORK/log.err"
+  open_dialogs "$WORK/dialogs"
+  { sed "s/^/dialog$TAB/" "$WORK/dialogs"
+    "$c_log" show --style compact "$@" --predicate "$REFUSAL_PREDICATE" 2> "$WORK/log.err"
     printf '%s\n' "$?" > "$WORK/log.rc"
   } | refusals "" "$_progarg" "$WORK/counts" > "$WORK/checks"
   _rc=$(cat "$WORK/log.rc")
   [ "${_rc:-1}" = "0" ] || err 00082 "log show failed: $(cat "$WORK/log.err")"
   _r=$(cat "$WORK/counts" 2>/dev/null)
   _r="$_r$(log_reach "$_from" "$_r")"
+  tell_dialogs
+  _dg=$(awk -F '\t' '$12 == "dialog" { n++ } END { print n+0 }' "$WORK/checks")
+  [ "$_dg" = "0" ] || _r="$_r; $_dg permission dialog(s) open"
+  _r="$_r$_unnamed"
   # listed: refused, and refused with no answer, unless DENIED_IGNORE names
   # the program or it is Homebrew's sandbox; counted, and shown only with -V:
   # probes, kernel refusals with no privacy check, ignored programs,
@@ -2127,6 +2255,7 @@ cmd_denied() { # [PROGRAM] [LAST]
     # tccd answers checks all the time on a running Mac, so a window with
     # none is one the log no longer holds (its Default lines age out first,
     # while some Error lines stay): "nothing refused" would be a guess
+    if [ "$_dg" != "0" ]; then : > "$WORK/all"; render_refusals "$WORK/all" < "$WORK/checks"; fi
     case "$_r" in
       *"tccd answers read: "*) msg "nothing refused $_in ($_scope)$_pr$_r" ;;
       *) msg "no tccd answer $_in ($_scope)$_pr$_r -- the log no longer holds tccd's lines from then (tccd answers all the time): what was refused cannot be told" ;;
@@ -2528,6 +2657,7 @@ cmd_status() { # [NAME]
   PHASE="reading the grants -- nothing was changed"
   grants_to "$WORK/all"
   jobs_to "$WORK/daemons" "$LAUNCHD_DIR"
+  open_dialogs "$WORK/dialogs"
   : > "$WORK/status"
   _now=$(launcher_source)
   while IFS= read -r _l; do
@@ -2547,6 +2677,8 @@ cmd_status() { # [NAME]
       jobs_to "$_jf" "$_jd"
     elif [ -n "$_as" ]; then _t="$_t (as $_as${_ag:+:$_ag})"; fi
     case "$_l" in */my-fda.*) _tn="${_tn:+$_tn; }old name (a dot): the pane cannot add it -> rebuild as my-fda-$_nm" ;; esac
+    _dg=$(awk -F '\t' -v c="$_l" '$2 == c { sub(/^kTCCService/, "", $3); printf "%s%s since %s", sep, $3, $1; sep = ", " }' "$WORK/dialogs")
+    [ -z "$_dg" ] || _tn="permission dialog open ($_dg) -> answer it on $MAC's screen${_tn:+; $_tn}"
     _g=$(awk -F '\t' -v c="$_l" '$2 == "1" && $3 == c { print $1 " " $4 }' "$WORK/all")
     if [ -z "$_g" ]; then _g="none"; _gn="no grant -> $US add $_l"; else _gn=""; fi
     _u=$(awk -F '\t' -v l="$_l" '$1 == l { printf "%s%s", sep, $2; sep = "," }' "$_jf")
@@ -2565,6 +2697,7 @@ cmd_status() { # [NAME]
         print l
       }
     }' "$WORK/status"
+  [ -z "$_unnamed" ] || msg "${_unnamed#; }"
 }
 
 cmd_test() { # <NAME>
@@ -2802,7 +2935,7 @@ t_world() {
   export T_DIR
   c_mdfind="$T_STUBS/mdfind"; c_open="$T_STUBS/open"; c_launchctl="$T_STUBS/launchctl"
   c_tccutil="$T_STUBS/tccutil"; c_pbcopy="$T_STUBS/pbcopy"; c_osascript="$T_STUBS/osascript"
-  c_log="$T_STUBS/log"; c_ps="$T_STUBS/ps"; c_lsof=/usr/sbin/lsof; c_id="$T_STUBS/id"; c_date=/bin/date; c_find=/usr/bin/find; SITE_CONF="$T_DIR/site.conf"; DENIED_IGNORE=""; DENIED_LAST_DEFAULT="1d"; CATCH=0; SERVICE_SEL=""; SINCE_ARG=""; UNTIL_ARG=""
+  c_log="$T_STUBS/log"; c_ps="$T_STUBS/ps"; c_lsof=/usr/sbin/lsof; c_id="$T_STUBS/id"; c_date=/bin/date; c_find=/usr/bin/find; SITE_CONF="$T_DIR/site.conf"; DENIED_IGNORE=""; TELL_COMMAND=""; DENIED_LAST_DEFAULT="1d"; CATCH=0; SERVICE_SEL=""; SINCE_ARG=""; UNTIL_ARG=""
   eval "$(default_config | grep '^DENIED_SERVICES=')"   # the shipped services, from their one owner
   MDM_OVERRIDES="$T_DIR/MDMOverrides.plist"
   SYS_LAUNCHD_DIRS="$T_DIR/sys-launchd"; APP_DIRS="$T_DIR/apps"
@@ -3640,6 +3773,122 @@ t_denied_a_probe_the_user_was_asked_about_is_no_refusal() {
     case "$_o" in *"node  SystemPolicyAllFiles  denied[0] reason[5]  tccd system[0]  1x  first 2026-12-07 20:53:29"*"probe: then SystemPolicyDownloadsFolder allowed[2] reason[2] by tccd tester[1001]"*) ;; *) t_fail "-V ($_x): '$_o'"; return ;; esac
   done
   t_pass
+}
+# The real case (2026-12-26 02:50): a launcher's dialog open since 2026-12-24
+# 16:58:25, shown by UserNotificationCenter 31445; every program that touched
+# the drive hung, and nothing said why. The ps line is as ps gave it, the pid
+# and the start that Mac's; tccd's lines of that second were gone from the log,
+# so they are written in the shape of t_real_prompted_probe's.
+t_dialog_ps() { # <lstart>: a ps that shows the dialog's program, and one that only names it
+  # shellcheck disable=SC2016  # $T_DIR and $* expand when the stub runs
+  printf '%s\n' '#!/bin/sh' 'echo "$*" >> "$T_DIR/stub/ps.log"' "cat <<'E'" \
+    "    1 Thu Dec 17 22:55:01 2026     root             /sbin/launchd" \
+    "31445 $1     tester           $DIALOG_PROGRAM" \
+    "31446 $1     tester           /usr/bin/tail $DIALOG_PROGRAM" E > "$T_DIR/dialog-ps"
+  chmod 755 "$T_DIR/dialog-ps"; c_ps="$T_DIR/dialog-ps"
+}
+t_prompting() { # <client> <msgID> [date time]
+  printf '%s\n' "${3:-2026-12-24 16:58:25}.314 Df tccd[2690:9d3b4f] [com.apple.TCC:access] AUTHREQ_PROMPTING: msgID=$2, service=kTCCServiceSystemPolicyRemovableVolumes, subject=Sub:{$1}Resp:{TCCDProcess: identifier=my-fda-job, pid=7276, auid=0, euid=0, responsible_path=$1, binary_path=$1},"
+}
+t_answer() { # <msgID> <authValue> <date time>
+  printf '%s\n' "$3.140 Df tccd[2690:9d3b4f] [com.apple.TCC:access] AUTHREQ_RESULT: msgID=$1, authValue=$2, authReason=2, authVersion=1, desired_auth=0, error=(null),"
+}
+t_tell() { # [rc]: a TELL_COMMAND that keeps its last argument, and its first quoted word
+  # shellcheck disable=SC2016  # as above
+  printf '%s\n' '#!/bin/sh' 'printf "%s|%s\n" "$1" "$2" >> "$T_DIR/told"' 'echo "tell says no"' "exit ${1:-0}" > "$T_DIR/tell"
+  chmod 755 "$T_DIR/tell"; TELL_COMMAND="'$T_DIR/tell' 'app x'"
+}
+t_denied_names_an_open_dialog_and_tells_once() {
+  t_dialog_ps "Thu Dec 24 16:58:25 2026"; t_tell
+  t_prompting "$HELPER_DIR/my-fda-job" 174.9 > "$T_DIR/tccd.log"
+  _o=$( (QUIET=1; cmd_denied) 2>&1)
+  case "$_o" in "$HELPER_DIR/my-fda-job  SystemPolicyRemovableVolumes  no answer[dialog open]  tccd -  1x  last 2026-12-24 16:58:25  "*"on testmac's screen [UserNotificationCenter 31445, tester]"*"click Allow or Don't Allow there"*"my-fda add $HELPER_DIR/my-fda-job") ;; *) t_fail "-Q: '$_o'"; return ;; esac
+  # the caller that hands rows on drops these words as nothing to do
+  case "$_o" in *"macOS refuses it routinely"*|*"nothing to act on"*|*"nothing to do"*|*"no grant to add"*|*"DENIED_IGNORE"*) t_fail "reads as routine: '$_o'"; return ;; esac
+  : > "$T_DIR/tccd.log"   # the log forgets within hours: the dialog keeps its name, and nobody is told again
+  _o=$(cmd_denied 2>&1)
+  case "$_o" in *"$HELPER_DIR/my-fda-job  SystemPolicyRemovableVolumes  no answer[dialog open]"*"; 1 permission dialog(s) open"*) ;; *) t_fail "log gone: '$_o'"; return ;; esac
+  _w="app x|testmac's screen shows a permission dialog since 12-24 16:58. Do: answer my-fda-job's dialog there"
+  if [ "$(cat "$T_DIR/told")" = "$_w" ]; then t_pass; else t_fail "told '$(cat "$T_DIR/told")'"; fi
+}
+t_denied_no_dialog_reads_the_log_once() {
+  _o=$(cmd_denied 2>&1)
+  if [ "$(wc -l < "$T_DIR/stub/log.log" | tr -d ' ')" = 1 ]; then t_pass; else t_fail "log ran: $(cat "$T_DIR/stub/log.log")"; fi
+}
+# The program that shows dialogs can still run when its dialog was answered.
+t_denied_an_answered_dialog_is_not_open() {
+  t_dialog_ps "Thu Dec 24 16:58:25 2026"; t_tell
+  { t_prompting "$HELPER_DIR/my-fda-job" 174.9; t_prompting /opt/tool 174.11; t_answer 174.9 2 "2026-12-24 17:20:00"; } > "$T_DIR/tccd.log"
+  _o=$(cmd_denied 2>&1)
+  case "$_o" in *my-fda-job*) t_fail "answered, yet open: '$_o'"; return ;; esac
+  case "$_o" in *"/opt/tool  SystemPolicyRemovableVolumes  no answer[dialog open]"*) ;; *) t_fail "the other one: '$_o'"; return ;; esac
+  case "$(cat "$T_DIR/told")" in *"answer tool's dialog there") t_pass ;; *) t_fail "told '$(cat "$T_DIR/told")'" ;; esac
+}
+t_denied_a_dialog_the_log_does_not_name_is_not_guessed() {
+  t_dialog_ps "Thu Dec 24 16:58:25 2026"; t_tell
+  t_check 191 1.1 "$SERVICE" /usr/sbin/sshd /usr/libexec/sshd-session 2 > "$T_DIR/tccd.log"
+  _o=$(cmd_denied 2>&1)
+  case "$_o" in *"no answer["*) t_fail "names one: '$_o'"; return ;; esac
+  case "$_o" in *"nothing refused"*"; a dialog is open on testmac's screen since 2026-12-24 16:58:25 [UserNotificationCenter 31445, tester], and the log does not name who asked: look there") ;; *) t_fail "got '$_o'"; return ;; esac
+  _s=$(t_fake_launcher job "$T_DIR/bin/tool"; cmd_status 2>&1)
+  case "$_s" in *"
+a dialog is open on testmac's screen since 2026-12-24 16:58:25 "*) ;; *) t_fail "status '$_s'"; return ;; esac
+  if [ ! -e "$T_DIR/told" ]; then t_pass; else t_fail "told '$(cat "$T_DIR/told")'"; fi
+}
+t_denied_a_failed_tell_is_said_and_tried_again() {
+  t_dialog_ps "Thu Dec 24 16:58:25 2026"; t_tell 7
+  t_prompting /opt/tool 174.9 > "$T_DIR/tccd.log"
+  _o=$( (QUIET=1; cmd_denied) 2>&1)
+  case "$_o" in *" -- not told: TELL_COMMAND failed [7]: tell says no") ;; *) t_fail "got '$_o'"; return ;; esac
+  t_tell 0; _o=$(cmd_denied 2>&1)
+  case "$_o" in *"not told"*) t_fail "told, yet '$_o'"; return ;; esac
+  _o=$(cmd_denied 2>&1)
+  if [ "$(wc -l < "$T_DIR/told" | tr -d ' ')" = 2 ] && [ ! -e "$BACKUP_DIR/dialogs.told.new" ]; then t_pass; else t_fail "told '$(cat "$T_DIR/told")', $(ls "$BACKUP_DIR")"; fi
+}
+t_denied_a_young_dialog_or_another_user_tells_nobody() {
+  _n=$(date +%s); t_tell
+  t_dialog_ps "$(LC_ALL=C date -r $((_n - 60)) '+%a %b %d %H:%M:%S %Y')"
+  t_prompting /opt/tool 174.9 "$(date -r $((_n - 60)) '+%Y-%m-%d %H:%M:%S')" > "$T_DIR/tccd.log"
+  _o=$(cmd_denied 2>&1)
+  case "$_o" in *"/opt/tool  SystemPolicyRemovableVolumes  no answer[dialog open]"*) ;; *) t_fail "young, not shown: '$_o'"; return ;; esac
+  [ ! -e "$T_DIR/told" ] || { t_fail "a minute old, told '$(cat "$T_DIR/told")'"; return; }
+  t_dialog_ps "Thu Dec 24 16:58:25 2026"; t_prompting /opt/tool 174.9 > "$T_DIR/tccd.log"
+  # shellcheck disable=SC2329  # called by tell_dialogs
+  _o=$( (is_root() { false; }; cmd_denied) 2>&1)
+  if [ ! -e "$T_DIR/told" ]; then t_pass; else t_fail "not root, told '$(cat "$T_DIR/told")'"; fi
+}
+t_denied_shows_the_dialogs_it_was_asked_for() {
+  t_dialog_ps "Thu Dec 24 16:58:25 2026"
+  t_prompting /opt/tool 174.9 > "$T_DIR/tccd.log"
+  for _x in "other||0" "tool||1" "|Camera|0" "|removable|1" "|all|1"; do
+    _p=${_x%%|*}; _y=${_x#*|}; _w=${_y#*|}
+    # shellcheck disable=SC2030,SC2086  # one word, or none
+    _o=$( (SERVICE_SEL=${_y%%|*}; cmd_denied $_p) 2>&1 | grep -c 'dialog open')
+    [ "$_o" = "$_w" ] || { t_fail "$_x: $_o row(s)"; return; }
+  done
+  # the camera's dialog blocks no drive, and Full Disk Access does not answer it
+  t_prompting "$HELPER_DIR/my-fda-job" 174.9 | sed 's/SystemPolicyRemovableVolumes/Camera/' > "$T_DIR/tccd.log"
+  _o=$( (SERVICE_SEL=Camera; cmd_denied) 2>&1)
+  case "$_o" in *"drive can hang"*|*"my-fda add"*) t_fail "camera: '$_o'" ;; *"my-fda-job  Camera  no answer[dialog open]"*) t_pass ;; *) t_fail "camera: '$_o'" ;; esac
+}
+t_denied_asks_the_log_for_prompts() {
+  _o=$(cmd_denied 2>&1)
+  case "$(cat "$T_DIR/stub/log.log")" in *'BEGINSWITH "AUTHREQ_PROMPTING"'*) t_pass ;; *) t_fail "$(cat "$T_DIR/stub/log.log")" ;; esac
+}
+# The real ps, asked for a program every Mac runs.
+t_dialog_program_is_found_by_the_real_ps() {
+  c_ps=/bin/ps; DIALOG_PROGRAM=/sbin/launchd
+  /bin/ps -p 1 > /dev/null 2>&1 || { echo "  SKIP  $T_NAME -- ps may not run here"; t_pass; return; }
+  open_dialogs "$WORK/dialogs"
+  case "$_unnamed" in *" since 2"[0-9][0-9][0-9]-*" [launchd 1, root]"*) t_pass ;; *) t_fail "got '$_unnamed'" ;; esac
+}
+t_status_names_a_launchers_open_dialog() {
+  t_dialog_ps "Thu Dec 24 16:58:25 2026"
+  t_fake_launcher job "$T_DIR/bin/tool"; t_fake_launcher other "$T_DIR/bin/tool"
+  t_prompting "$HELPER_DIR/my-fda-job" 174.9 > "$T_DIR/tccd.log"
+  _o=$(cmd_status 2>&1)
+  case "$(printf '%s\n' "$_o" | grep '^other ')" in *dialog*) t_fail "other: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^job ')" in *"permission dialog open (SystemPolicyRemovableVolumes since 2026-12-24 16:58:25) -> answer it on testmac's screen; "*"no grant -> "*) t_pass ;; *) t_fail "got '$_o'" ;; esac
 }
 # tccd's answer with no request lines for it (observed 2026-11-12 14:13:29):
 # a refusal of nothing it can name, so nothing to act on -- left out like a
@@ -5106,6 +5355,7 @@ run_list() {
     t_denied_catch_shows_the_refused_process_and_its_parents t_denied_catch_takes_no_window_and_goes_with_denied_only \
     t_list_points_a_refused_tool_at_its_job_not_at_remove \
     t_denied_a_probe_a_narrower_grant_allowed_is_no_refusal t_denied_a_probe_needs_the_very_next_allowed_request_of_that_process t_denied_a_probe_the_user_was_asked_about_is_no_refusal t_denied_an_answer_without_its_request_says_so t_denied_a_subject_without_its_request_says_so t_denied_an_attributed_answer_without_its_request_is_not_listed \
+    t_denied_names_an_open_dialog_and_tells_once t_denied_no_dialog_reads_the_log_once t_denied_an_answered_dialog_is_not_open t_denied_a_dialog_the_log_does_not_name_is_not_guessed t_denied_a_failed_tell_is_said_and_tried_again t_denied_a_young_dialog_or_another_user_tells_nobody t_denied_shows_the_dialogs_it_was_asked_for t_denied_asks_the_log_for_prompts t_dialog_program_is_found_by_the_real_ps t_status_names_a_launchers_open_dialog \
     t_denied_selects_the_services t_denied_takes_a_program_by_name_or_path t_denied_reports_without_the_grants \
     t_denied_reports_a_refusal_tccd_never_answered t_denied_a_no_answer_from_a_launcher_asks_for_no_launcher t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher t_denied_a_no_answer_for_apples_own_says_so t_denied_a_no_answer_for_an_app_names_it t_denied_a_no_answer_for_a_cut_bundle_id_names_its_app t_denied_a_no_answer_from_a_running_shell_names_its_job t_denied_a_no_answer_without_a_kernel_line_is_still_listed t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second \
     t_denied_service_part_leaves_out_an_unknown_service t_denied_since_reads_from_a_local_time t_denied_until_ends_a_since_window \
