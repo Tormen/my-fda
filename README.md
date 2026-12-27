@@ -240,7 +240,9 @@ selection goes through the pipe `list` is made for:
   by its tccd and msgID (`tccd[1645:41246.7230]`), the handle to find it
   in the log.
 - **An app or a job.** A program refused a narrower protection is pointed at
-  a launcher (`my-fda create`) when it is a path -- a job of yours; an app,
+  a launcher (`my-fda create`) when it is a path -- a job of yours; one that
+  is a launcher already (`.../my-fda-<NAME>`), at its own Full Disk Access,
+  which covers every file protection: switched OFF, no grant, granted; an app,
   named by its bundle id, at System Settings > Privacy & Security > Files and
   Folders, where its grant is given -- or left refused for good in `DENIED_IGNORE`.
 - **`DENIED_IGNORE`** (config): programs whose refusals are left out, by

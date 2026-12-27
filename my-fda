@@ -250,7 +250,8 @@ GRANTS -- the "+" and "-" of System Settings > Full Disk Access
                 refusal from Homebrew's portable ruby: brew keeps every
                 privacy grant from its sandboxed workers on purpose.
                 An app (a bundle id) is pointed at the pane, a program at
-                a launcher. DENIED_IGNORE names programs to leave out
+                a launcher, a launcher at its own Full Disk Access (switched
+                OFF, no grant, granted). DENIED_IGNORE names programs to leave out
                 (counted, -V shows them; -Q leaves them out too).
                 A permission dialog nobody answered can block a drive for
                 every program: one open now is a row too, whatever the
@@ -2140,6 +2141,8 @@ render_refusals() { # <grants FILE>
       for (i = 1; i <= n; i++) { sub(/^.*\//, "", s[i]); if (r == s[i]) return 1 }
       return 0
     }
+    # the path of a launcher my-fda built (create): its job has one already
+    function launcher(p) { return p ~ /\/my-fda-[^\/]*$/ }
     # program p as the kernel names it: no path, cut at 32 characters
     function kname(p) { sub(/^.*\//, "", p); return substr(p, 1, 32) }
     # a settled client'"'"'s note without the words that call its whole row settled
@@ -2201,7 +2204,7 @@ render_refusals() { # <grants FILE>
         if (kind[k] == "dialog") {           # q: the pid and start of the program showing it, why nobody was told, its user
           split(pn[k], q, SUBSEP)
           note = "a permission dialog waits on " mac "'"'"'s screen [" dlg " " q[1] ", " q[4] "]" (sv[k] ~ /SystemPolicy/ ? ", and a drive can hang for every program until it is answered" : "") ": click Allow or Don'"'"'t Allow there, at the Mac or by Screen Sharing" \
-            (sv[k] ~ /SystemPolicy/ && c ~ /\/my-fda-[^\/]*$/ ? " -- for good: " us " add " c : "") (q[3] == "-" ? "" : " -- " q[3])
+            (sv[k] ~ /SystemPolicy/ && launcher(c) ? " -- for good: " us " add " c : "") (q[3] == "-" ? "" : " -- " q[3])
         }
         else if (kind[k] == "probe") {
           split(pn[k], q, SUBSEP)
@@ -2250,7 +2253,8 @@ render_refusals() { # <grants FILE>
         # pane grants it -- App Management for AppBundles, Files and Folders else
         else if (sv[k] != svc && c !~ /^\//)
           note = "an app: allow it there (System Settings > Privacy & Security > " (sv[k] == "kTCCServiceSystemPolicyAppBundles" ? "App Management" : "Files and Folders") ", " c "), or leave it refused for good: add " c " to DENIED_IGNORE in my-fda.conf (a rollout step)"
-        else if (sv[k] != svc) note = "no grant here -> give its job a launcher with Full Disk Access (" us " create)"
+        # a launcher is judged by its Full Disk Access below: that covers every file protection
+        else if (sv[k] != svc && !launcher(c)) note = "no grant here -> give its job a launcher with Full Disk Access (" us " create)"
         # both dates are local "YYYY-MM-DD HH:MM:SS": they compare as strings. The
         # same second is the switch ending the refusals: a grant that no longer
         # matches the binary is refused again later
@@ -4631,6 +4635,27 @@ t_denied_tells_an_app_from_a_job() {
   case "$(printf '%s\n' "$_o" | grep '^com.epson.edca ')" in *launcher*) t_fail "app told to get a launcher: '$_o'"; return ;; esac
   case "$_o" in *"/bin/vol "*"no grant here -> give its job a launcher with Full Disk Access"*) t_pass ;; *) t_fail "job: '$_o'" ;; esac
 }
+# A launcher refused a narrower protection is judged by its own Full Disk
+# Access, never told to get a launcher. The real case (observed 2026-12-24
+# 10:13:44): '/Library/PrivilegedHelperTools/my-fda-helper_agent
+# SystemPolicySysAdminFiles other[1] reason[0] tccd me[1001] 3x ... via dash
+# from my-fda-helper_agent no grant here -> give its job a launcher with Full
+# Disk Access (my-fda create)', its row switched OFF.
+t_denied_a_launcher_refused_a_narrower_protection_is_judged_by_its_grant() {
+  _ag="$HELPER_DIR/my-fda-helper_agent"
+  for _x in 1 2 3; do
+    t_check 1919 "7$_x.1" kTCCServiceSystemPolicySysAdminFiles "$_ag" /bin/dash 1 10:13:44 "7$_x" "" 1001
+  done | sed 's/^2026-10-25 /2026-12-24 /; s/authReason=5/authReason=0/' > "$T_DIR/tccd.log"
+  _row="$_ag  SystemPolicySysAdminFiles  other[1] reason[0]  tccd tester[1001]  3x  last 2026-12-24 10:13:44  via dash  from my-fda-helper_agent  "
+  _o=$(QUIET=1 cmd_denied 2>&1)
+  [ "$_o" = "${_row}no grant -> my-fda add $_ag" ] || { t_fail "no grant: '$_o'"; return; }
+  t_grant 1 "$_ag" 0
+  _o=$(QUIET=1 cmd_denied 2>&1)
+  [ "$_o" = "${_row}switched OFF in the pane -> switch it on there, if it should have it" ] || { t_fail "switched off: '$_o'"; return; }
+  "$c_sqlite3" "$TCC_DB" "update access set auth_value=2 where client='$_ag';"   # last_modified 1790000000: 2026-09-21, before the refusal
+  _o=$(QUIET=1 cmd_denied 2>&1)
+  case "$_o" in "${_row}granted, still refused: "*) t_pass ;; *) t_fail "granted: '$_o'" ;; esac
+}
 # The kernel's line beside an answered refusal names what was refused: its
 # operation and path go on that refusal's line, as for a no-answer one. The
 # real case (observed 2026-12-19 16:56:07): '/Library/PrivilegedHelperTools/
@@ -5705,7 +5730,7 @@ run_list() {
     t_denied_selects_the_services t_denied_takes_a_program_by_name_or_path t_denied_reports_without_the_grants \
     t_denied_reports_a_refusal_tccd_never_answered t_denied_a_no_answer_from_a_launcher_asks_for_no_launcher t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher t_denied_a_no_answer_names_the_client_refused_beside_it t_denied_a_no_answer_is_settled_only_when_all_beside_it_is t_denied_a_no_answer_for_apples_own_says_so t_denied_a_no_answer_for_an_app_names_it t_denied_a_no_answer_for_a_cut_bundle_id_names_its_app t_denied_a_no_answer_from_a_running_shell_names_its_job t_denied_a_no_answer_without_a_kernel_line_is_still_listed t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second \
     t_denied_service_part_leaves_out_an_unknown_service t_denied_since_reads_from_a_local_time t_denied_until_ends_a_since_window \
-    t_denied_counts_kernel_refusals_with_no_privacy_check t_denied_tells_an_app_from_a_job t_denied_an_answered_refusal_names_its_kernel_path t_denied_a_duplicate_report_belongs_to_its_refusal t_denied_ignore_leaves_out_the_programs_named t_denied_leaves_homebrews_sandbox_out \
+    t_denied_counts_kernel_refusals_with_no_privacy_check t_denied_tells_an_app_from_a_job t_denied_a_launcher_refused_a_narrower_protection_is_judged_by_its_grant t_denied_an_answered_refusal_names_its_kernel_path t_denied_a_duplicate_report_belongs_to_its_refusal t_denied_ignore_leaves_out_the_programs_named t_denied_leaves_homebrews_sandbox_out \
     t_denied_streams_without_spooling_log t_startup_cleans_stale_work_and_keeps_live \
                 t_add_takes_a_file_the_screen_user_reads_through_a_group \
                 t_open_shows_a_missing_launcher_and_waits_for_nobody \
