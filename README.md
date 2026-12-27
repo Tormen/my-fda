@@ -187,7 +187,16 @@ selection goes through the pipe `list` is made for:
   log`). macOS never asked about that app, so no Files and Folders switch
   exists for it: the hint is `my-fda add <app>` (Full Disk Access, every
   protected file) or `DENIED_IGNORE`.
-  When `from` is only a shell whose pid still runs and started no later than
+  When `from` is `-` or only a shell, and tccd did answer a refusal in the same
+  second via the same program, that one names the client: the hint is that
+  client and what its own row says to do -- `tccd could not answer, but in the
+  same second and via the same program it refused <client> <service>: granted
+  <date>, after the last refusal -- nothing to do`. When only some of the row's
+  refusals stand beside one, it says for how many (`so for 1 of these 2`), and
+  `nothing to do` is said only when every one does and each client is settled.
+  This hint goes before an app's (above) and Apple's own (below): an answer is
+  better evidence than a name.
+  Else, when `from` is only a shell whose pid still runs and started no later than
   the refusal (`ps`'s `lstart`; a later start is the pid used again), its
   command line is the job -- `(pid 490, started 2026-12-17 22:56:30: /bin/dash
   /usr/local/sbin/boot-job)` -- and the hint is a launcher for it.

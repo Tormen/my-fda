@@ -233,11 +233,13 @@ GRANTS -- the "+" and "-" of System Settings > Full Disk Access
                 characters (the kernel's cut) that begins an app's bundle
                 id, names that app;
                 macOS never asked about it, so the hint is add <app> (Full
-                Disk Access) or DENIED_IGNORE. When from is only a shell
-                whose pid still runs, started before the refusal, its
-                command line is the job: the hint is a launcher for it.
-                Else, when from is "-" or only a shell, nothing names the
-                job: the hint is denied --catch, never a launcher. When from or
+                Disk Access) or DENIED_IGNORE. When from is "-" or only a
+                shell, what names the job is, in this order: a refusal tccd
+                did answer in the same second via the same program (the
+                hint is its client and what to do about that one); a shell
+                whose pid still runs, started before the refusal (its
+                command line is the job: a launcher for it); else nothing:
+                the hint is denied --catch, never a launcher. When from or
                 the program is Apple's own (com.apple.* other than a shell,
                 XProtectRemediator*, or a daemon/agent under
                 SYS_LAUNCHD_DIRS), it says so as for an answered refusal. A kernel refusal
@@ -2018,13 +2020,52 @@ render_refusals() { # <grants FILE>
       for (i = 1; i <= n; i++) { sub(/^.*\//, "", s[i]); if (r == s[i]) return 1 }
       return 0
     }
+    # program p as the kernel names it: no path, cut at 32 characters
+    function kname(p) { sub(/^.*\//, "", p); return substr(p, 1, 32) }
+    # a settled client'"'"'s note without the words that call its whole row settled
+    # (my-rollout reads them so); any other note comes back as it is
+    function unsettled(x) {
+      if (x == apple_note) return "Apple'"'"'s own, no grant"
+      if (x == ignored_note) return "left refused for good"
+      sub(/( --|:) nothing to do$/, "", x)
+      return x
+    }
+    # what row k, refused with no answer, stands beside: the answered refusals
+    # of the same second via the same program, each client with its own note --
+    # "" for none. Settled only when each refusal of the row stands beside such
+    # a one, and all of those are settled
+    function beside(k,   a, b, i, j, na, nb, nw, x, w, got, hit, all, l, r) {
+      na = split(secs[k], a, "\t"); split("", got)
+      for (i = 1; i <= na; i++) {
+        x = a[i] SUBSEP kname(cl[k])
+        if (!(x in at)) continue
+        hit += ns[k, a[i]]; nb = split(at[x], b, " ")
+        for (j = 1; j <= nb; j++) if (!(b[j] in got)) { got[b[j]]; w[++nw] = b[j] }
+      }
+      if (!hit) return ""
+      all = (hit == n[k])
+      for (i = 1; i <= nw; i++) if (unsettled(bare[w[i]]) == bare[w[i]]) all = 0
+      split("", got)
+      for (i = 1; i <= nw; i++) {
+        j = o[w[i]]; l = cl[j] " " short(sv[j]) ": " (all ? bare[w[i]] : unsettled(bare[w[i]]))
+        if (!(l in got)) { got[l]; r = r (r == "" ? "" : "; ") l }
+      }
+      return "tccd could not answer, but in the same second and via the same program it refused " r \
+        (hit == n[k] ? "" : " -- so for " hit " of these " n[k] ": catch the next one (" us " denied --catch)")
+    }
     FILENAME == ARGV[1] { g[$3] = $4; gd[$3] = $6; next }
     FILENAME == ARGV[2] { fl[$1] = $2; ap[$1] = $3; app[$1] = $4; aid[$1] = $5; next }
-    ($12 == "probe" || $12 == "unpaired" || ($12 == "refused" && $8 == "") || $17 != "0") && vrb != "1" { next }
+    ($12 == "probe" || $12 == "unpaired" || ($12 == "refused" && $8 == "")) && vrb != "1" { next }
     { k = $2 SUBSEP $3 SUBSEP $5 SUBSEP $8 SUBSEP $9 SUBSEP $10 SUBSEP $12 SUBSEP $13 SUBSEP $14 SUBSEP $17
       if (!(k in n)) { o[++rows] = k; first[k] = $1; last[k] = $1; cl[k] = $2; av[k] = $3; rs[k] = $5
                        sv[k] = $8; ar[k] = $9; tu[k] = $10; kind[k] = $12; pn[k] = $13 SUBSEP $14 SUBSEP $15 SUBSEP $16
-                       pt[k] = $1; lo[k] = $17 }
+                       pt[k] = $1; lo[k] = $17; hid[k] = ($17 != "0" && vrb != "1"); rn[k] = rows }
+      # for beside(): the answered rows by second and program, and the seconds of an unanswered one
+      if ($12 == "refused" && $8 != "" && $4 != "-") {
+        s = $1 SUBSEP kname($4)
+        if (!((s, k) in inat)) { inat[s, k]; at[s] = at[s] " " rn[k] }
+      }
+      if ($12 == "noanswer" && !ns[k, $1]++) secs[k] = secs[k] (secs[k] == "" ? "" : "\t") $1
       n[k]++; uid[k] = $7; pid[k] = $6; idn[k] = $11
       # held answers come out of order: the dates, local "YYYY-MM-DD HH:MM:SS", compare as strings
       if ($1 < first[k]) first[k] = $1
@@ -2032,8 +2073,11 @@ render_refusals() { # <grants FILE>
       if (!((k, $4) in seen)) { seen[k, $4]; nv[k]++; via[k] = (via[k] == "" ? $4 : via[k] "," $4) } }
     END {
       apple_note = "Apple'"'"'s own, no grant: macOS refuses it routinely -- act only if a job of yours runs through it (via)"
-      for (i = 1; i <= rows; i++) {
-        k = o[i]; c = cl[k]; note = ""
+      ignored_note = "ignored (DENIED_IGNORE)"
+      # the unanswered rows last: beside() takes the notes of the answered ones
+      for (z = 1; z <= 2 * rows; z++) {
+        i = (z > rows ? z - rows : z); k = o[i]; c = cl[k]; note = ""
+        if ((kind[k] == "noanswer") != (z > rows)) continue
         if (kind[k] == "dialog") {           # q: the pid and start of the program showing it, why nobody was told, its user
           split(pn[k], q, SUBSEP)
           note = "a permission dialog waits on " mac "'"'"'s screen [" dlg " " q[1] ", " q[4] "]" (sv[k] ~ /SystemPolicy/ ? ", and a drive can hang for every program until it is answered" : "") ": click Allow or Don'"'"'t Allow there, at the Mac or by Screen Sharing" \
@@ -2050,11 +2094,14 @@ render_refusals() { # <grants FILE>
         else if (kind[k] == "noanswer") {    # the kernel refused, tccd gave no answer
           split(pn[k], q, SUBSEP)
           # only a shell named: while that shell still runs, its command line is the job (pt: when q[4] was named)
-          lv = unnamed(q[4]) ? alive(q[4], pt[k]) : ""
+          bs = unnamed(q[4]) ? beside(k) : ""
+          lv = bs == "" && unnamed(q[4]) ? alive(q[4], pt[k]) : ""
           note = (q[1] == "-" ? "" : q[1] " " q[2] " -> ") (q[3] == "none seen" \
             ? "no tccd answer in the log: catch the next one (" us " denied --catch)" \
             : q[4] ~ /(^|\/)my-fda-[^\/]*(\[[0-9]+\])?$/ \
             ? "tccd could not answer, and it runs from what is already a my-fda launcher: no grant to add -- act only if what ran it failed" \
+            : bs != "" \
+            ? bs \
             : ap[c] || (q[4] ~ /^com\.apple\./ && !unnamed(q[4])) \
             ? apple_note \
             : app[c] != "" \
@@ -2092,8 +2139,10 @@ render_refusals() { # <grants FILE>
         else note = "no grant (an app) -> System Settings > Full Disk Access, +"
         st[i] = (av[k] == "0" ? "denied[0]" : "other[" av[k] "]") " reason[" ar[k] "]"
         # left refused for good: what to do about a refusal is moot
-        if (lo[k] == "1") note = "ignored (DENIED_IGNORE)"
+        if (lo[k] == "1") note = ignored_note
         if (lo[k] == "2") note = "Homebrew'"'"'s sandbox: brew keeps every privacy grant from its sandboxed workers on purpose -- no launcher reaches them and a grant would undo it: nothing to do"
+        bare[i] = note
+        if (hid[k]) continue
         # an answered refusal the kernel line of its second named: what was refused, as for a no-answer one
         if (kind[k] == "refused" && sv[k] != "") { split(pn[k], q, SUBSEP); if (q[1] != "-") note = q[1] " " q[2] " -> " note }
         ss[i] = (sv[k] == "" ? "?" : short(sv[k])); cnt[i] = n[k] "x"; nt[i] = note
@@ -2118,6 +2167,7 @@ render_refusals() { # <grants FILE>
       }
       for (i = 1; i <= rows; i++) {
         k = o[i]
+        if (hid[k]) continue
         l = sprintf("%-" w "s  %-" ws "s  %-" wa "s  tccd %-" wt "s  %" wn "s  ", cl[k], ss[i], st[i], tu[k], cnt[i])
         if (vrb == "1") l = l "first " first[k] "  "
         print l sprintf("last %s  via %-" wv "s  from %-" wf "s  %s", last[k], vs[i], fr[i], nt[i])
@@ -4037,6 +4087,76 @@ t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher() {
   _n=$(printf '%s\n' "$_o" | awk '/tccd could not answer, and nothing names the job behind it/ && /denied --catch/ { n++ } END { print n+0 }')
   if [ "$_n" = "2" ]; then t_pass; else t_fail "hint on $_n of 2 rows: '$_o'"; fi
 }
+# A check tccd could not answer, beside one it did answer in the same second
+# and via the same program: that one names the client, and its grant says
+# whether anything is left to do (observed 2026-12-24 22:04:20: a file system
+# driver's daemon refused, granted 33 s later, while its two unanswered rows
+# still said "nothing names the job"). `file`, refused in that second too, has
+# no answered row via it: still unnamed.
+t_beside_log() { # <time> <program> <pid>: a refusal tccd could not answer, its service unknown (two failures in its second)
+  _bf="failed: Error Domain=kTCCErrorDomain Code=2 \"missing 'auth_value' in reply message\" UserInfo={NSDescription=missing 'auth_value' in reply message}"
+  printf '%s\n' \
+    "2026-10-25 $1.100 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicyAllFiles) $_bf" \
+    "2026-10-25 $1.200 E  sandboxd[186:2c9d550] tcc_server_message_request_authorization(kTCCServiceSystemPolicySysAdminFiles) $_bf" \
+    "2026-10-25 $1.201 E  kernel[0:2d10cb0] [com.apple.sandbox.reporting:violation] System Policy: $2($3) deny(1) file-read-data /dev/rdisk7s1"
+}
+t_granted_at() { # <client> <local time>
+  t_grant 1 "$1" 2
+  "$c_sqlite3" "$TCC_DB" "update access set last_modified=strftime('%s','$2','utc') where client='$1';"
+}
+t_denied_a_no_answer_names_the_client_refused_beside_it() {
+  _ext="/Library/Application Support/Paragon Software/com.paragon-software.extfsd"
+  t_granted_at "$_ext" "2026-12-24 22:04:53"
+  { t_check 191 1.1 "$SERVICE" "$_ext" /Library/Filesystems/ufsd_ExtFS.fs/Contents/Resources/ufsd_ExtFS.util 0 22:04:20 901
+    t_check 191 2.1 "$SERVICE" "$_ext" "$_ext" 0 22:04:20 902 -
+    t_beside_log 22:04:20 ufsd_ExtFS.util 911
+    t_beside_log 22:04:20 ufsd_ExtFS.util 912
+    t_beside_log 22:04:20 com.paragon-software.extfsd 913
+    t_beside_log 22:04:20 file 914
+  } | sed 's/^2026-10-25 /2026-12-24 /' > "$T_DIR/tccd.log"
+  _o=$(cmd_denied 2>&1)
+  _w="file-read-data /dev/rdisk7s1 -> tccd could not answer, but in the same second and via the same program it refused $_ext SystemPolicyAllFiles: granted 2026-12-24 22:04:53, after the last refusal -- nothing to do"
+  case "$(printf '%s\n' "$_o" | grep '^ufsd_ExtFS.util ')" in *" ? "*" no answer[missing 'auth_value' in reply message] "*" 2x  last 2026-12-24 22:04:20  via ufsd_ExtFS.util "*"$_w") ;; *) t_fail "ufsd_ExtFS.util: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^com.paragon-software.extfsd ')" in *" 1x  last 2026-12-24 22:04:20  via com.paragon-software.extfsd "*"$_w") ;; *) t_fail "extfsd: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^file ')" in *"nothing names the job behind it: find it first ($US denied --catch)") t_pass ;; *) t_fail "file: '$_o'" ;; esac
+}
+# Only what the log shows: another second or another program names nothing; a
+# client still to be granted is said so; and a row is "nothing to do" only when
+# every refusal in it stands beside a settled one -- not with one refused again
+# after the grant, nor with a second client left to grant.
+t_denied_a_no_answer_is_settled_only_when_all_beside_it_is() {
+  _w="tccd could not answer, but in the same second and via the same program it refused"
+  t_granted_at "$T_DIR/bin/tool" "2026-10-25 11:00:00"
+  DENIED_IGNORE="left-alone"
+  { t_check 191 1.1 "$SERVICE" "$T_DIR/bin/tool" /x/other-second 0 10:01:00 901; t_beside_log 10:01:05 other-second 911
+    t_check 191 2.1 "$SERVICE" "$T_DIR/bin/tool" /x/one-program 0 10:02:00 902;  t_beside_log 10:02:00 another-program 912
+    t_check 191 3.1 "$SERVICE" "$T_DIR/bin/new" /x/to-grant 0 10:03:00 903;      t_beside_log 10:03:00 to-grant 913
+    t_check 191 4.1 "$SERVICE" "$T_DIR/bin/tool" /x/in-part 0 10:04:00 904;      t_beside_log 10:04:00 in-part 914
+    t_beside_log 11:30:00 in-part 924
+    t_check 191 5.1 "$SERVICE" "$T_DIR/bin/tool" /x/of-two 0 10:05:00 905
+    t_check 191 6.1 "$SERVICE" "$T_DIR/bin/new" /x/of-two 0 10:05:00 906;        t_beside_log 10:05:00 of-two 915
+    t_check 191 7.1 "$SERVICE" /x/left-alone /x/ignored-client 0 10:06:00 907;   t_beside_log 10:06:00 ignored-client 916
+    t_check 191 8.1 "$SERVICE" "$T_DIR/bin/tool" /x/a-program-name-longer-than-the-kernels-cut 0 10:07:00 908
+    t_beside_log 10:07:00 a-program-name-longer-than-the-k 917
+  } > "$T_DIR/tccd.log"
+  _o=$(cmd_denied 2>&1)
+  for _p in other-second another-program; do
+    case "$(printf '%s\n' "$_o" | grep "^$_p ")" in *"nothing names the job behind it"*) ;; *) t_fail "$_p: '$_o'"; return ;; esac
+  done
+  case "$(printf '%s\n' "$_o" | grep '^to-grant ')" in *"$_w $T_DIR/bin/new SystemPolicyAllFiles: no grant -> $US add $T_DIR/bin/new") ;; *) t_fail "to grant: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^in-part ')" in
+    *"nothing to do"*|*"nothing names"*) t_fail "in part, as if settled or unnamed: '$_o'"; return ;;
+    *" 2x "*"$_w $T_DIR/bin/tool SystemPolicyAllFiles: granted 2026-10-25 11:00:00, after the last refusal -- so for 1 of these 2: catch the next one ($US denied --catch)") ;;
+    *) t_fail "in part: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^of-two ')" in
+    *"nothing to do"*) t_fail "two clients, as if settled: '$_o'"; return ;;
+    *"$_w $T_DIR/bin/tool SystemPolicyAllFiles: granted 2026-10-25 11:00:00, after the last refusal; $T_DIR/bin/new SystemPolicyAllFiles: no grant -> $US add $T_DIR/bin/new") ;;
+    *) t_fail "two clients: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^ignored-client ')" in *"$_w /x/left-alone SystemPolicyAllFiles: ignored (DENIED_IGNORE)") ;; *) t_fail "ignored client: '$_o'"; return ;; esac
+  case "$_o" in *"
+/x/left-alone "*) t_fail "the ignored client is listed: '$_o'"; return ;; esac
+  case "$(printf '%s\n' "$_o" | grep '^a-program-name-longer-than-the-k ')" in *"$_w $T_DIR/bin/tool SystemPolicyAllFiles: granted "*" -- nothing to do") t_pass ;; *) t_fail "name cut at 32: '$_o'" ;; esac
+}
 # A check tccd could not answer that names an Apple service (com.apple.*
 # other than a shell: GamePolicyAgent from com.apple.CrashReporter, mds from
 # XprotectFramework.PluginService), Apple's XProtectRemediator* (observed
@@ -5357,7 +5477,7 @@ run_list() {
     t_denied_a_probe_a_narrower_grant_allowed_is_no_refusal t_denied_a_probe_needs_the_very_next_allowed_request_of_that_process t_denied_a_probe_the_user_was_asked_about_is_no_refusal t_denied_an_answer_without_its_request_says_so t_denied_a_subject_without_its_request_says_so t_denied_an_attributed_answer_without_its_request_is_not_listed \
     t_denied_names_an_open_dialog_and_tells_once t_denied_no_dialog_reads_the_log_once t_denied_an_answered_dialog_is_not_open t_denied_a_dialog_the_log_does_not_name_is_not_guessed t_denied_a_failed_tell_is_said_and_tried_again t_denied_a_young_dialog_or_another_user_tells_nobody t_denied_shows_the_dialogs_it_was_asked_for t_denied_asks_the_log_for_prompts t_dialog_program_is_found_by_the_real_ps t_status_names_a_launchers_open_dialog \
     t_denied_selects_the_services t_denied_takes_a_program_by_name_or_path t_denied_reports_without_the_grants \
-    t_denied_reports_a_refusal_tccd_never_answered t_denied_a_no_answer_from_a_launcher_asks_for_no_launcher t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher t_denied_a_no_answer_for_apples_own_says_so t_denied_a_no_answer_for_an_app_names_it t_denied_a_no_answer_for_a_cut_bundle_id_names_its_app t_denied_a_no_answer_from_a_running_shell_names_its_job t_denied_a_no_answer_without_a_kernel_line_is_still_listed t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second \
+    t_denied_reports_a_refusal_tccd_never_answered t_denied_a_no_answer_from_a_launcher_asks_for_no_launcher t_denied_a_no_answer_with_no_job_named_asks_for_no_launcher t_denied_a_no_answer_names_the_client_refused_beside_it t_denied_a_no_answer_is_settled_only_when_all_beside_it_is t_denied_a_no_answer_for_apples_own_says_so t_denied_a_no_answer_for_an_app_names_it t_denied_a_no_answer_for_a_cut_bundle_id_names_its_app t_denied_a_no_answer_from_a_running_shell_names_its_job t_denied_a_no_answer_without_a_kernel_line_is_still_listed t_denied_pairs_a_kernel_refusal_only_with_the_failure_of_its_second \
     t_denied_service_part_leaves_out_an_unknown_service t_denied_since_reads_from_a_local_time t_denied_until_ends_a_since_window \
     t_denied_counts_kernel_refusals_with_no_privacy_check t_denied_tells_an_app_from_a_job t_denied_an_answered_refusal_names_its_kernel_path t_denied_a_duplicate_report_belongs_to_its_refusal t_denied_ignore_leaves_out_the_programs_named t_denied_leaves_homebrews_sandbox_out \
     t_denied_streams_without_spooling_log t_startup_cleans_stale_work_and_keeps_live \
