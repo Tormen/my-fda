@@ -1027,13 +1027,19 @@ take_away() { # <FILE>
 # Finder and the clipboard are; as root, in its own session otherwise.
 as_screen_user() { # <command...>
   if is_root; then
-    _cu=$(/bin/ls -ln /dev/console 2>/dev/null | awk '{ print $3 }')
-    case "$_cu" in
-      ""|0|*[!0-9]*) ;;
-      *) run_echoed "$c_launchctl" asuser "$_cu" "$@"; return ;;
-    esac
+    at_screen
+    [ -z "$SCREEN_UID" ] || { run_echoed "$c_launchctl" asuser "$SCREEN_UID" "$@"; return; }
   fi
   run_echoed "$@"
+}
+# Who is at the screen: SCREEN_UID and SCREEN_USER. Nobody there, or root:
+# SCREEN_UID is empty, and SCREEN_USER says so.
+at_screen() {
+  SCREEN_UID=$(/bin/ls -ln /dev/console 2>/dev/null | awk '{ print $3 }')
+  case "$SCREEN_UID" in
+    ""|0|*[!0-9]*) SCREEN_UID=""; SCREEN_USER="nobody at the screen" ;;
+    *) SCREEN_USER=$(id -un "$SCREEN_UID" 2>/dev/null || echo "uid $SCREEN_UID") ;;
+  esac
 }
 gui_open() { as_screen_user "$c_open" "$@"; }   # <open args...>
 
@@ -1207,39 +1213,58 @@ cmd_list() {
 # "others" bit decides.
 screen_user_can() { # <r|x> <PATH>
   case "$1" in r) _off=0 ;; x) _off=2 ;; *) err 00051 "screen_user_can: '$1' is neither r nor x" ;; esac
-  _su=$(/bin/ls -ln /dev/console 2>/dev/null | awk '{ print $3 }')
+  at_screen
   # shellcheck disable=SC2012  # only the MODE, owner and group columns are read, never a name
   set -- "$1" "$(ls -ld "$2" | cut -c1-10)" "$(ls -lnd "$2" | awk '{ print $3 " " $4 }')"
   _want=$1; _mode=$2; _own=${3% *}; _grp=${3#* }
-  if case "$_su" in ""|0|*[!0-9]*) true ;; *) false ;; esac; then
-    SCREEN_USER="nobody at the screen"; _bit=8
-  else
-    SCREEN_USER=$(id -un "$_su" 2>/dev/null || echo "uid $_su")
-    if [ "$_su" = "$_own" ]; then _bit=2
-    elif id -G "$_su" 2>/dev/null | tr ' ' '\n' | grep -x "$_grp" >/dev/null; then _bit=5
-    else _bit=8; fi
-  fi
+  if [ -z "$SCREEN_UID" ]; then _bit=8
+  elif [ "$SCREEN_UID" = "$_own" ]; then _bit=2
+  elif id -G "$SCREEN_UID" 2>/dev/null | tr ' ' '\n' | grep -x "$_grp" >/dev/null; then _bit=5
+  else _bit=8; fi
   case "$_want$(printf '%s' "$_mode" | cut -c$((_bit + _off)))" in rr|xx|xs|xt) return 0 ;; esac
   return 1
 }
 
-cmd_add() { # <PATH>
-  [ $# -eq 1 ] || err 00052 "add takes one path: $US add <PATH>"
+# What macOS records a grant of <PATH> under: _p, its real path; _add_t and
+# _add_c, the client type and the client -- an app's bundle id, else _p.
+client_of() { # <PATH>
   _p=$1
   case "$_p" in /*) ;; *) _p="$(pwd)/$_p" ;; esac
-  [ -e "$_p" ] || err 00053 "'$_p' does not exist"
+  [ -e "$_p" ] || err 00052 "'$_p' does not exist"
   _r=$(real_path "$_p")
   if [ "$_r" != "$_p" ]; then
     msg "    > $_p is $_r -- macOS records the grant under that path"
     _p=$_r
   fi
-  _f=$(grant_flag "$_p")
-  [ -n "$_f" ] && warn "    > $_f -- a launcher holds it for the job instead: $US create <TARGET>"
   _add_t=1; _add_c=$_p; _b=$(bundle_id "$_p")
   if [ -n "$_b" ]; then
     _add_t=0; _add_c=$_b
     msg "    > $_p is the app $_b -- macOS records the grant under that id"
   fi
+}
+
+# Can a privacy pane add the file <PATH>? Ends the run, saying why, when not.
+pane_can_take() { # <PATH>
+  case "$1" in "$HELPER_DIR"/my-fda.*)
+    err 00053 "'$1' is named with a dot: macOS takes it for a document, and the pane cannot add it -- $US destroy ${1##*/my-fda.} go, then $US create (it is named my-fda-<NAME> now)" ;;
+  esac
+  # System Settings runs as the screen's user and must READ the file to add
+  # it -- a file that user cannot read is refused there without a word
+  if ! screen_user_can r "$1"; then
+    case "$1" in
+      "$HELPER_DIR"/my-fda-*)
+        run_echoed chmod 744 "$1" || err 00054 "cannot make '$1' readable (chmod 744)"
+        msg "    > $1 made readable (744): System Settings, running as you, reads it to add it" ;;
+      *) err 00055 "'$1' is not readable by the screen's user ($SCREEN_USER) -- System Settings runs as that user and cannot add it: chmod a+r '$1' first" ;;
+    esac
+  fi
+}
+
+cmd_add() { # <PATH>
+  [ $# -eq 1 ] || err 00056 "add takes one path: $US add <PATH>"
+  client_of "$1"
+  _f=$(grant_flag "$_p")
+  [ -n "$_f" ] && warn "    > $_f -- a launcher holds it for the job instead: $US create <TARGET>"
   PHASE="reading the grants -- nothing was changed"
   grants_to "$WORK/every"
   ours < "$WORK/every" > "$WORK/all"
@@ -1251,19 +1276,7 @@ cmd_add() { # <PATH>
       *) _listed=1; msg " >>> listed, but not allowed:"; render < "$WORK/row" | sed 's/^/    /' ;;
     esac
   fi
-  case "$_p" in "$HELPER_DIR"/my-fda.*)
-    err 00054 "'$_p' is named with a dot: macOS takes it for a document, and the pane cannot add it -- $US destroy ${_p##*/my-fda.} go, then $US create (it is named my-fda-<NAME> now)" ;;
-  esac
-  # System Settings runs as the screen's user and must READ the file to add
-  # it -- a file that user cannot read is refused there without a word
-  if ! screen_user_can r "$_p"; then
-    case "$_p" in
-      "$HELPER_DIR"/my-fda-*)
-        run_echoed chmod 744 "$_p" || err 00055 "cannot make '$_p' readable (chmod 744)"
-        msg "    > $_p made readable (744): System Settings, running as you, reads it to add it" ;;
-      *) err 00056 "'$_p' is not readable by the screen's user ($SCREEN_USER) -- System Settings runs as that user and cannot add it: chmod a+r '$_p' first" ;;
-    esac
-  fi
+  pane_can_take "$_p"
   if [ "$_listed" = "0" ] && list_off "$_p" "$_add_t" "$_add_c"; then
     _listed=1
     msg "    > $_p put into the list, switched OFF [TCC.db backup: $BACKUP_FILE]"
