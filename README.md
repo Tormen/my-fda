@@ -97,13 +97,25 @@ grant.
   TCC.db cannot be written -- is said as numbered actions, each complete in
   itself: the Mac, the window, the entry, the button. The last one is Return
   in the terminal; then the grants are read again for up to 10 s, and while
-  the entry is not as asked, my-fda says so and asks again (`s`, then
-  Return: stop, and what is left is an error):
+  the entry is not as asked, my-fda says so and asks again:
 
       1. On <mac>'s screen, open System Settings > Privacy & Security > Full Disk Access.
       2. In the list, click the entry named tool.
       3. Click the - button below the list.
       4. Back in the terminal running my-fda, press Return.
+      [↩] done [q]uit [w]rite [b]ack:
+
+  `w` opens an editor for a note and comes back to the wait; the note goes
+  out with the key that ends it. `b` opens it for the reason you stop: the
+  words go out and the run ends in an error naming them, whatever the grants
+  are by then. `q` stops too, and what is left is an error.
+- **`NOTE_COMMAND`** (config, empty by default) takes what `w` and `b` wrote:
+  a shell command that `add` and `remove`, as root, run with one text as its
+  last argument -- the command line, the Mac, the user and what was waited
+  for, then the words. With none set, or when it fails, the words stay in
+  `$BACKUP_DIR/words.<time>/`, and my-fda names that folder.
+- The waits need [my-term](https://github.com/Tormen/my-term), the key prompt:
+  clone it next to my-fda's folder. Everything else runs without it.
 
 ## Commands
 
@@ -441,11 +453,13 @@ run -- macOS checks every new executable on its first run, through a service
 all blocks share, and fresh stubs per test made them queue there. The 86
 tests of 2026-10-26: 22.7 s one by one, 3.4 s now (16 cores), the same results.
 
-Ctrl-C is tested with a real SIGINT, sent while a removal waits for its
-Return: exit 130, one line on stderr naming where it stopped, nothing after
-it run. A block runs in the background, where dash ignores SIGINT for good,
+Ctrl-C is tested with a real SIGINT, sent while a removal reads the grants
+again after Return: exit 130, one line on stderr naming where it stopped,
+nothing after it run. A block runs in the background, where dash ignores SIGINT for good,
 so that test starts a fresh process through perl, which puts SIGINT back to
-its default (skipped without perl).
+its default (skipped without perl). At the prompt itself Ctrl-C is a key:
+the `t_pty_` tests type it, `w` and `b` into the real prompt on a
+pseudo-terminal (skipped, saying so, where none can be opened).
 
 ## Learned
 

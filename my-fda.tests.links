@@ -18,3 +18,6 @@ need_root	t_list_refuses_without_root	reaches it only through a run of my-fda li
 usage	t_help_keeps_the_lines_callers_probe	reaches it only through a run of my-fda -h
 create_config	t_create_config_never_overwrites	reaches it only through a run of my-fda --create-config
 err	t_dashed_verb_and_rm_name_the_verb	reads err's line only through a run of my-fda
+launcher	t_pty_note_then_return_is_done	runs the functions before main in a fresh process: the settings at the top are the launcher's
+launcher	t_pty_back_sends_the_words_and_ends_non_zero	runs the functions before main in a fresh process: the settings at the top are the launcher's
+launcher	t_pty_ctrl_c_at_the_wait	runs the functions before main in a fresh process: the settings at the top are the launcher's

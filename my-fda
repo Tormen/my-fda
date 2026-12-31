@@ -38,7 +38,8 @@ SERVICE="kTCCServiceSystemPolicyAllFiles"
 SERVICE_ES="kTCCServiceEndpointSecurityClient"
 WORK=""
 PHASE="starting -- nothing was changed"
-TTY="/dev/tty"       # where a wait reads its Return (the tests point it elsewhere)
+TTY="/dev/tty"       # where a wait reads its key (the tests point it elsewhere)
+TERM_LOADED=0        # 1 once load_term has read the shared key prompt
 RECHECK_S=10         # after a Return, how long the grants are read again before the question comes again
 MAC=$(uname -n); MAC=${MAC%%.*}   # the Mac a hand instruction names: the terminal may be an ssh login from another
 
@@ -294,8 +295,9 @@ GRANTS -- the "+" and "-" of System Settings > Full Disk Access
                 (.app) is granted under its bundle id, as the pane does.
                 The actions are numbered, the last is Return in the
                 terminal: then the grants are read again for up to $RECHECK_S s,
-                and while PATH is not on, the question comes again (s, then
-                Return: stop)
+                and while PATH is not on, the question comes again. The keys
+                of a wait: Return: done; w: write a note, sent when the wait
+                ends; b: stop, and send back what you write; q: stop
   open [--service <SERVICE>] <CLIENT>
                 for a caller that guides a person itself: opens what that
                 person needs to switch CLIENT on, and returns at once -- the
@@ -498,6 +500,11 @@ DENIED_IGNORE=""
 # dialog, when it has been open for 5 minutes (empty: nobody is told). A
 # command that fails is run again by the next denied.
 TELL_COMMAND=""
+
+# Takes what you write at a wait (w: a note, b: why you stop): a shell command,
+# run by add and remove as root with that text added as its last argument.
+# Empty, or the command fails: my-fda names the folder that keeps the text.
+NOTE_COMMAND=""
 
 # Whether TCC.db can be written here: yes, no, or empty (not known yet).
 # my-fda --install finds it out and records it in this machine'''s own
@@ -971,7 +978,7 @@ still_there() { # <FILE>
 take_away() { # <FILE>
   backup_tcc
   grants_to "$WORK/before"          # to tell, afterwards, what went that was NOT asked for
-  VIA_TCC=0; VIA_SQL=0; VIA_HAND=0; NO_WAIT=""
+  VIA_TCC=0; VIA_SQL=0; VIA_HAND=0; NO_WAIT=""; SENT_BACK=""
   : > "$WORK/rest"
   PHASE="taking grants away -- TCC.db backup: $BACKUP_FILE; '$US list' shows what is gone"
   while IFS= read -r _line; do
@@ -1021,7 +1028,8 @@ take_away() { # <FILE>
     say " >>> taken away too, though NOT asked for -- '$US add <PATH>' gives back what should stay:"
     render < "$WORK/other" | sed 's/^/    /'
   fi
-  if [ "$REMAINING" != "0" ]; then
+  # sent back (b) is an error even when every grant is gone
+  if [ "$REMAINING" != "0" ] || [ -n "$SENT_BACK" ]; then
     render < "$WORK/left" | sed 's/^/    /' 1>&2
     err 00043 "$REMAINING grant(s) still there $TOOK$NO_WAIT -- TCC.db backup: $BACKUP_FILE"
   fi
@@ -1170,17 +1178,49 @@ pane_of() { # <SERVICE>
 # In a subshell: a failed redirection on : (a special builtin) ends dash itself.
 have_tty() { ( : < "$TTY" ) 2> /dev/null; }
 
+# The key prompt shared by the house's tools, py/my-term's: read at the first
+# wait, so nothing else needs it. Beside this file, in the lib/ its copy is
+# deployed to, or in a clone of my-term next to this folder.
+load_term() {
+  [ "$TERM_LOADED" = "0" ] || return 0
+  _lt_d=$(self_dir)
+  for _lt_f in "$_lt_d/my-fda_my-term.sh" "$_lt_d/../lib/my-fda_my-term.sh" "$_lt_d/../my-term/my-term.sh"; do
+    [ -r "$_lt_f" ] || continue
+    # shellcheck disable=SC1090  # found at run time
+    . "$_lt_f"
+    TERM_LOADED=1
+    return 0
+  done
+  return 1
+}
+
 # The last action: Return in the terminal. Then <CHECK>, a function that reads
 # the grants again, for up to RECHECK_S seconds -- the list on the screen may
 # be ahead of TCC.db -- and while it fails <SAY_LEFT>, a function that says
 # what is still to do, and the question again. 0 once <CHECK> succeeds; 1 with
-# NO_WAIT set when the person stops (s) or the terminal has no more input.
-# The terminal is opened ONCE, so what was typed is never read twice.
+# NO_WAIT set when the person stops or cannot be asked. Stopped with b,
+# SENT_BACK holds their words: the caller then ends in an error, whatever the
+# grants are.
 guide_wait() { # <CHECK> <SAY_LEFT>
-  printf '    %s. Back in the terminal running %s, press Return. ' "$((STEP_NR + 1))" "$US"
+  step "Back in the terminal running $US, press Return."
+  load_term || {
+    NO_WAIT="; not waited for: my-fda_my-term.sh is neither beside $US nor in ../lib -- clone https://github.com/Tormen/my-term next to $US's folder"
+    return 1
+  }
   while :; do
-    read -r _key <&3 || { echo; NO_WAIT="; stopped: no more input from $TTY"; return 1; }
-    case "$_key" in s|S) NO_WAIT="; stopped with s"; return 1 ;; esac
+    # not in WORK: words outlive a run that ends early
+    WORDS_DIR="$BACKUP_DIR/words.$("$c_date" +%Y-%m-%d_%H%M%S)"
+    _kx=0
+    _key=$(umask 077; MY_TERM_TTY=$TTY; export MY_TERM_TTY; term_key --notes "$WORDS_DIR" "return=done q") || _kx=$?
+    send_words
+    case "$_kx $_key" in
+      "0 return") ;;
+      "0 q") NO_WAIT="; stopped with q"; return 1 ;;
+      "0 b") NO_WAIT="; stopped with b: $SENT_BACK"; return 1 ;;
+      "130 "*) interrupted ;;
+      "1 "*) NO_WAIT="; stopped: Esc, or no more input from $TTY"; return 1 ;;
+      *) NO_WAIT="; not waited for: the key prompt failed [$_kx]"; return 1 ;;
+    esac
     "$1" && return 0
     say "    > reading $MAC's Full Disk Access list again, for up to $RECHECK_S s"
     _end=$(($("$c_date" +%s) + RECHECK_S))
@@ -1189,8 +1229,43 @@ guide_wait() { # <CHECK> <SAY_LEFT>
       "$1" && return 0
     done
     "$2"
-    printf '    > In the terminal running %s, press Return -- or s, then Return, to stop. ' "$US"
-  done 3< "$TTY"
+    say "    > In the terminal running $US, press Return -- or q to stop."
+  done
+}
+
+# Send what was written at the wait (w: note.txt, b: back.txt in WORDS_DIR) to
+# NOTE_COMMAND, whatever key ended the wait. Not taken: it stays there, said.
+# Sets SENT_BACK to b's words, on one line.
+send_words() {
+  _sw=""
+  for _sf in note back; do [ ! -s "$WORDS_DIR/$_sf.txt" ] || _sw="$_sw $_sf"; done
+  [ -n "$_sw" ] || return 0
+  case "$_sw" in *back) SENT_BACK=$(tr '\n' ' ' < "$WORDS_DIR/back.txt" | sed 's/ *$//') ;; esac
+  {
+    printf "Written at a wait of '%s %s' on %s, as %s, %s\n" "$US" "$ARGS_TEXT" "$MAC" "$(id -un)" "$PHASE"
+    for _sf in $_sw; do
+      case "$_sf" in note) printf '\nA note:\n' ;; back) printf '\nStopped, and sent back:\n' ;; esac
+      cat "$WORDS_DIR/$_sf.txt"
+    done
+  } > "$WORK/words"
+  if [ -z "$NOTE_COMMAND" ]; then
+    warn "your words are kept in $WORDS_DIR: the config's NOTE_COMMAND is empty"
+    return 0
+  fi
+  _sx=0
+  run_with_text "$NOTE_COMMAND" "$(cat "$WORK/words")" > "$WORK/words.out" 2>&1 || _sx=$?
+  if [ "$_sx" != "0" ]; then
+    warn "your words are kept in $WORDS_DIR: NOTE_COMMAND failed [$_sx]: $(head -n 1 "$WORK/words.out")"
+    return 0
+  fi
+  command rm -f "$WORDS_DIR/note.txt" "$WORDS_DIR/back.txt"
+  rmdir "$WORDS_DIR" 2> /dev/null || msg "    > $WORDS_DIR holds more than your words: it stays"
+  msg "    > your words are sent [NOTE_COMMAND $_sx]"
+}
+
+# Run a shell command of the config with TEXT added as its last argument.
+run_with_text() { # <COMMAND> <TEXT>
+  /bin/sh -c "$1 \"\$1\"" my-fda "$2" < /dev/null
 }
 
 # Delete the grants listed in <FILE> with sqlite: ONE transaction, a count
@@ -1368,9 +1443,12 @@ cmd_add() { # <PATH>
   fi
   if have_tty; then
     PHASE="waiting for the grant to be switched on"
-    NO_WAIT=""
-    guide_wait add_is_on say_add_left || add_is_on \
-      || err 00060 "$_add_n is not switched on in $MAC's Full Disk Access list [grants $(wc -l < "$WORK/all" | tr -d ' ')]$NO_WAIT -- once $_add_n is switched on: $US list"
+    NO_WAIT=""; SENT_BACK=""
+    guide_wait add_is_on say_add_left || true
+    if add_is_on; then _add_s="is switched on"; else _add_s="is not switched on"; fi
+    # sent back (b) is an error even when the entry is on
+    [ "$_add_s$SENT_BACK" = "is switched on" ] \
+      || err 00060 "$_add_n $_add_s in $MAC's Full Disk Access list [grants $(wc -l < "$WORK/all" | tr -d ' ')]$NO_WAIT -- once $_add_n is switched on: $US list"
     msg "granted:"; render < "$WORK/row" | sed 's/^/    /'
   else
     say "--> then check: $US list"
@@ -1666,7 +1744,7 @@ tell_dialogs() {
     then _dx="not told: $_tf.new cannot be written"
     else
       _dx=0
-      /bin/sh -c "$TELL_COMMAND \"\$1\"" my-fda "$_dl" < /dev/null > "$WORK/tell.out" 2>&1 || _dx=$?
+      run_with_text "$TELL_COMMAND" "$_dl" > "$WORK/tell.out" 2>&1 || _dx=$?
       if [ "$_dx" = 0 ]; then mv "$_tf.new" "$_tf"; continue; fi
       command rm -f "$_tf.new"
       _dx="not told: TELL_COMMAND failed [$_dx]: $(head -n 1 "$WORK/tell.out" | tr '\t' ' ')"
@@ -2934,7 +3012,12 @@ cmd_destroy() { # <NAME> [go]
 # exit 130; WORK goes either way.
 interrupt_traps() {
   trap 'rm -rf "$WORK"' EXIT
-  trap 'rm -rf "$WORK"; printf "%s: interrupted (Ctrl-C) while %s\n" "$US" "$PHASE" 1>&2; exit 130' INT TERM HUP
+  trap interrupted INT TERM HUP
+}
+interrupted() {
+  rm -rf "$WORK"
+  printf '%s: interrupted (Ctrl-C) while %s\n' "$US" "$PHASE" 1>&2
+  exit 130
 }
 
 # Remove stale my-fda.* temp dirs/files in TMPDIR left behind by killed runs
@@ -3113,7 +3196,7 @@ t_world() {
   export T_DIR
   c_mdfind="$T_STUBS/mdfind"; c_open="$T_STUBS/open"; c_launchctl="$T_STUBS/launchctl"
   c_tccutil="$T_STUBS/tccutil"; c_pbcopy="$T_STUBS/pbcopy"; c_osascript="$T_STUBS/osascript"
-  c_log="$T_STUBS/log"; c_ps="$T_STUBS/ps"; c_lsof=/usr/sbin/lsof; c_id="$T_STUBS/id"; c_date=/bin/date; c_find=/usr/bin/find; SITE_CONF="$T_DIR/site.conf"; DENIED_IGNORE=""; TELL_COMMAND=""; DENIED_LAST_DEFAULT="1d"; CATCH=0; SERVICE_SEL=""; SINCE_ARG=""; UNTIL_ARG=""
+  c_log="$T_STUBS/log"; c_ps="$T_STUBS/ps"; c_lsof=/usr/sbin/lsof; c_id="$T_STUBS/id"; c_date=/bin/date; c_find=/usr/bin/find; SITE_CONF="$T_DIR/site.conf"; DENIED_IGNORE=""; TELL_COMMAND=""; NOTE_COMMAND=""; DENIED_LAST_DEFAULT="1d"; CATCH=0; SERVICE_SEL=""; SINCE_ARG=""; UNTIL_ARG=""
   eval "$(default_config | grep '^DENIED_SERVICES=')"   # the shipped services, from their one owner
   MDM_OVERRIDES="$T_DIR/MDMOverrides.plist"
   SYS_LAUNCHD_DIRS="$T_DIR/sys-launchd"; APP_DIRS="$T_DIR/apps"
@@ -3122,6 +3205,22 @@ t_world() {
   is_root() { true; }
   VRB=0; QUIET=0; BACKUP_STAMP=""
   TTY="$T_DIR/no-terminal"   # none, so no test waits for a Return -- unless it gives one
+  # A person at the shared prompt: each key is the next line of the file $TTY --
+  # empty: Return; w:<WORDS> a note, then the next line; b:<WORDS>; ^C; no line
+  # left: no more input. The t_pty_ tests load the real one.
+  TERM_LOADED=1
+  # shellcheck disable=SC2329  # called by guide_wait
+  term_key() { # --notes <DIR> <KEYS>
+    [ -s "$TTY" ] || return 1
+    _tl=$(head -n 1 "$TTY"); sed 1d "$TTY" > "$TTY.new" && mv "$TTY.new" "$TTY"
+    case "$_tl" in
+      w:*) mkdir -p "$2"; printf '%s\n' "${_tl#w:}" > "$2/note.txt"; term_key "$@" ;;
+      b:*) mkdir -p "$2"; printf '%s\n' "${_tl#b:}" > "$2/back.txt"; echo b ;;
+      ^C) return 130 ;;
+      "") echo return ;;
+      *) echo "$_tl" ;;
+    esac
+  }
   LAUNCHER_UID=$(id -u)   # the launchers built here run for the tester
   MAC="testmac"; RECHECK_S=1   # the Mac's name in the hand instructions; no long wait for a row that stays
 }
@@ -3324,7 +3423,7 @@ t_guided_removal_waits_though_the_ids_come_from_a_pipe() {
   printf '\n' > "$T_DIR/terminal"; TTY="$T_DIR/terminal"     # a person who presses Return
   _o=$(printf '%s\n' "$(t_id 1 "$T_DIR/bin/tool")" | cmd_remove go 2>&1)
   chmod 644 "$TCC_DB"
-  case "$_o" in *"press Return."*"stopped: no more input"*) t_pass ;; *) t_fail "no wait: '$_o'" ;; esac
+  case "$_o" in *"press Return."*"stopped: Esc, or no more input"*) t_pass ;; *) t_fail "no wait: '$_o'" ;; esac
 }
 # The case seen (2026-12-24 13:27, my-fda remove <ID> go for one path, at a real
 # terminal): "take these 1 grant(s) away by hand -- ... find the name, select
@@ -3333,7 +3432,7 @@ t_guided_removal_waits_though_the_ids_come_from_a_pipe() {
 t_hand_removal_says_each_action_in_full() {
   [ "$(id -u)" = "0" ] && { echo "  SKIP  $T_NAME -- root writes a read-only file"; t_pass; return; }
   t_grant 1 "$T_DIR/bin/tool"; chmod 444 "$TCC_DB"
-  printf 's\n' > "$T_DIR/terminal"; TTY="$T_DIR/terminal"
+  printf 'q\n' > "$T_DIR/terminal"; TTY="$T_DIR/terminal"
   _o=$(cmd_remove "$(t_id 1 "$T_DIR/bin/tool")" go 2>/dev/null)
   _v=$( (VRB=1; cmd_remove "$(t_id 1 "$T_DIR/bin/tool")" go) 2>/dev/null)
   chmod 644 "$TCC_DB"
@@ -3342,7 +3441,7 @@ t_hand_removal_says_each_action_in_full() {
     1. On testmac's screen, open System Settings > Privacy & Security > Full Disk Access.
     2. In the list, click the entry named tool.
     3. Click the - button below the list.
-    4. Back in the terminal running $US, press Return. "
+    4. Back in the terminal running $US, press Return."
   case "$_g" in "$_want"*) ;; *) t_fail "got '$_g'"; return ;; esac
   case "$_o" in *"cannot be written"*) t_fail "the refused write is said without -V: '$_o'"; return ;; esac
   case "$_v" in *"TCC.db cannot be written"*"[sqlite: "*"1. On testmac's"*) t_pass ;; *) t_fail "-V: '$_v'" ;; esac
@@ -3355,12 +3454,12 @@ t_hand_instructions_point_at_nothing() {
   chmod 444 "$TCC_DB"; RECHECK_S=0
   _o=""
   for _tk in removed added; do
-    printf '\ns\n' > "$T_DIR/terminal"; TTY="$T_DIR/terminal"
+    printf '\nq\n' > "$T_DIR/terminal"; TTY="$T_DIR/terminal"
     case "$_tk" in
       removed) _g=$(cmd_remove "$(t_id 1 "$T_DIR/bin/tool")" go 2>/dev/null) ;;
       added) _g=$(cmd_add "$T_DIR/bin/other" 2>/dev/null) ;;
     esac
-    case "$_g" in *"press Return."*"or s, then Return, to stop."*) ;; *) chmod 644 "$TCC_DB"; t_fail "$_tk: not asked again: '$_g'"; return ;; esac
+    case "$_g" in *"press Return."*"press Return -- or q to stop."*) ;; *) chmod 644 "$TCC_DB"; t_fail "$_tk: not asked again: '$_g'"; return ;; esac
     _o="$_o
 $(printf '%s\n' "$_g" | sed -n '/^ >>> to do/,$p')"
   done
@@ -3386,22 +3485,22 @@ t_hand_removal_waits_for_a_row_that_goes_after_return() {
   esac
 }
 # A row that stays: the question comes again and names it -- as switched off,
-# where the person switched it off instead of taking it away -- until s.
+# where the person switched it off instead of taking it away -- until q.
 t_hand_removal_asks_again_for_a_row_that_stays() {
   [ "$(id -u)" = "0" ] && { echo "  SKIP  $T_NAME -- root writes a read-only file"; t_pass; return; }
   t_grant 1 "$T_DIR/bin/tool"; t_grant 1 "$T_DIR/bin/my tool" 0; chmod 444 "$TCC_DB"
-  printf '\n\ns\nnever read\n' > "$T_DIR/terminal"; TTY="$T_DIR/terminal"
+  printf '\n\nq\nnever read\n' > "$T_DIR/terminal"; TTY="$T_DIR/terminal"
   _o=$(cmd_remove "$(t_id 1 "$T_DIR/bin/tool")" "$(t_id 1 "$T_DIR/bin/my tool")" go 2>&1); _rc=$?
   chmod 644 "$TCC_DB"
   _n=$(printf '%s\n' "$_o" | grep -c "tool is still switched on in testmac's Full Disk Access list. Click tool, then the - button below the list.")
   _m=$(printf '%s\n' "$_o" | grep -c "my tool is still in testmac's Full Disk Access list. Click my tool, then the - button below the list.")
   case "$_rc|$_n|$_m|$_o" in
-    "1|2|2|"*"press Return -- or s, then Return, to stop."*"2 grant(s) still there"*"remaining 2]; stopped with s"*) t_pass ;;
+    "1|2|2|"*"press Return -- or q to stop."*"2 grant(s) still there"*"remaining 2]; stopped with q"*) t_pass ;;
     *) t_fail "rc $_rc, said $_n and $_m times, '$_o'" ;;
   esac
 }
 # add's counterpart: switched on 2 s after the Return -> granted; never
-# switched on -> asked again, and s ends in the error.
+# switched on -> asked again, and q ends in the error.
 t_add_waits_and_asks_again_until_switched_on() {
   printf '\n' > "$T_DIR/terminal"; TTY="$T_DIR/terminal"; RECHECK_S=10
   # shellcheck disable=SC2329,SC2317  # called by cmd_add, in this subshell
@@ -3409,26 +3508,26 @@ t_add_waits_and_asks_again_until_switched_on() {
         cmd_add "$T_DIR/bin/tool" 2>&1 ); _rc=$?
   case "$_rc|$_o" in *"to stop."*) t_fail "asked again: '$_o'"; return ;; "0|"*"3. Back in the terminal running $US, press Return."*"granted:"*) ;; *) t_fail "late: rc $_rc '$_o'"; return ;; esac
   "$c_sqlite3" "$TCC_DB" "update access set auth_value=0;"
-  printf '\ns\n' > "$T_DIR/terminal"; RECHECK_S=1
+  printf '\nq\n' > "$T_DIR/terminal"; RECHECK_S=1
   _o=$(cmd_add "$T_DIR/bin/tool" 2>&1); _rc=$?
   case "$_rc|$_o" in
-    "1|"*"tool is in testmac's Full Disk Access list, but not switched on [denied[0]]. Switch on the entry named tool."*"to stop."*"tool is not switched on in testmac"*"stopped with s"*) t_pass ;;
+    "1|"*"tool is in testmac's Full Disk Access list, but not switched on [denied[0]]. Switch on the entry named tool."*"to stop."*"tool is not switched on in testmac"*"stopped with q"*) t_pass ;;
     *) t_fail "stays off: rc $_rc '$_o'" ;;
   esac
 }
-# A REAL SIGINT at the wait for a Return. A test block runs in the background,
+# A REAL SIGINT while the wait reads the grants again (Ctrl-C at the prompt
+# itself is a key: t_pty_ctrl_c_at_the_wait). A test block runs in the background,
 # where dash ignores SIGINT for good, so the run is a fresh process (perl puts
 # SIGINT back to its default, then becomes dash) on the functions without main.
 t_ctrl_c_at_the_wait_ends_in_one_line_and_130() {
   [ "$(id -u)" = "0" ] && { echo "  SKIP  $T_NAME -- root writes a read-only file"; t_pass; return; }
   command -v perl > /dev/null || { echo "  SKIP  $T_NAME -- no perl to give the run its SIGINT back"; t_pass; return; }
   sed '/^#* main$/,$d' "$(self_path)" > "$T_DIR/lib.sh"
-  mkfifo "$T_DIR/tty" || { t_fail "mkfifo"; return; }
-  sleep 30 > "$T_DIR/tty" & _w=$!                           # a terminal nobody types into
+  echo > "$T_DIR/tty"                                       # a person who presses Return
   # shellcheck disable=SC2016  # the child expands its own $1.. and variables
   perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' /bin/dash -c '
     . "$1"; T_STUBS=$2; t_world; echo "$T_DIR" > "$3/child"
-    t_grant 1 "$T_DIR/bin/tool"; chmod 444 "$TCC_DB"; TTY="$3/tty"
+    t_grant 1 "$T_DIR/bin/tool"; chmod 444 "$TCC_DB"; TTY="$3/tty"; RECHECK_S=60
     interrupt_traps
     cmd_remove go <<_EOF
 $(t_id 1 "$T_DIR/bin/tool")
@@ -3436,9 +3535,8 @@ _EOF
     echo "AFTER THE WAIT"' my-fda "$T_DIR/lib.sh" "$T_STUBS" "$T_DIR" > "$T_DIR/out" 2> "$T_DIR/err" &
   _c=$!
   _i=0
-  until grep -q 'press Return' "$T_DIR/out" 2> /dev/null || [ "$_i" -ge 100 ]; do sleep 0.1; _i=$((_i + 1)); done
+  until grep -q 'list again, for up to' "$T_DIR/out" 2> /dev/null || [ "$_i" -ge 100 ]; do sleep 0.1; _i=$((_i + 1)); done
   kill -INT "$_c"; wait "$_c"; _rc=$?
-  kill "$_w" 2> /dev/null
   _cd=$(cat "$T_DIR/child" 2> /dev/null); chmod 644 "$_cd/TCC.db" 2> /dev/null
   _e=$(cat "$T_DIR/err"); _n=$(awk 'END { print NR }' "$T_DIR/err")
   if [ "$_rc" = "130" ] && [ "$_n" = "1" ] \
@@ -3447,6 +3545,151 @@ _EOF
   else t_fail "rc $_rc, $_n stderr line(s) '$_e', work left: $([ -d "$_cd/work" ] && echo yes || echo no), out '$(cat "$T_DIR/out")'"
   fi
   rm -rf "$_cd"
+}
+# The case seen (2026-12-22, my-fda remove <ID> go, "press Return when they are
+# gone:"): the person had words for the project and nowhere to put them.
+t_note() { # [rc]: a NOTE_COMMAND that keeps its last argument
+  # shellcheck disable=SC2016  # the stub expands them
+  printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$2" >> "$T_DIR/noted"' 'echo "note says no"' "exit ${1:-0}" > "$T_DIR/note"
+  chmod 755 "$T_DIR/note"; NOTE_COMMAND="'$T_DIR/note' 'app x'"
+}
+t_words_kept() { cat "$BACKUP_DIR"/words.*/*.txt 2> /dev/null; }
+t_wait_sends_a_note_with_return() {
+  t_grant 0 com.known.app; t_note; ARGS_TEXT="add $T_DIR/bin/tool"
+  # shellcheck disable=SC2016  # literal: what a person types is never expanded
+  printf 'w:the "+" was grey; $HOME `id`\n\n' > "$T_DIR/terminal"; TTY="$T_DIR/terminal"; RECHECK_S=0
+  # shellcheck disable=SC2329,SC2317  # called by cmd_add, in this subshell
+  _o=$( gui_open() { "$c_sqlite3" "$TCC_DB" "update access set auth_value=2;"; }
+        cmd_add "$T_DIR/bin/tool" 2>&1 ); _rc=$?
+  _w="Written at a wait of '$US add $T_DIR/bin/tool' on testmac, as $(id -un), waiting for the grant to be switched on
+
+A note:
+the \"+\" was grey; \$HOME \`id\`"
+  [ "$(cat "$T_DIR/noted" 2> /dev/null)" = "$_w" ] || { t_fail "sent '$(cat "$T_DIR/noted")', '$_o'"; return; }
+  [ -z "$(t_words_kept)" ] || { t_fail "sent and kept: '$(t_words_kept)'"; return; }
+  case "$_rc|$_o" in "0|"*"your words are sent [NOTE_COMMAND 0]"*"granted:"*) t_pass ;; *) t_fail "rc $_rc '$_o'" ;; esac
+}
+# b ends in an error carrying the words, though the grant is gone or on -- a
+# rollout step keeps that line in its log.
+t_wait_sent_back_is_an_error_whatever_the_grants_are() {
+  [ "$(id -u)" = "0" ] && { echo "  SKIP  $T_NAME -- root writes a read-only file"; t_pass; return; }
+  t_note; TTY="$T_DIR/terminal"
+  for _tk in removed added; do
+    rm -f "$T_DIR/noted"; printf 'b:wrong entry\n\n' > "$TTY"
+    case "$_tk" in
+      removed)
+        t_grant 1 "$T_DIR/bin/tool"; chmod 444 "$TCC_DB"
+        # shellcheck disable=SC2329,SC2317  # called by open_pane, in this subshell
+        _o=$( gui_open() { chmod 644 "$TCC_DB"; "$c_sqlite3" "$TCC_DB" "delete from access;"; chmod 444 "$TCC_DB"; }
+              cmd_remove "$(t_id 1 "$T_DIR/bin/tool")" go 2>&1 ); _rc=$?
+        chmod 644 "$TCC_DB"; _want="0 grant(s) still there" ;;
+      added)
+        # shellcheck disable=SC2329,SC2317  # called by cmd_add, in this subshell
+        _o=$( gui_open() { "$c_sqlite3" "$TCC_DB" "update access set auth_value=2;"; }
+              cmd_add "$T_DIR/bin/tool" 2>&1 ); _rc=$?
+        _want="tool is switched on in testmac" ;;
+    esac
+    case "$_rc|$_o" in "1|"*"ERROR 000"*"$_want"*"stopped with b: wrong entry"*) ;; *) t_fail "$_tk: rc $_rc '$_o'"; return ;; esac
+    case "$(cat "$T_DIR/noted" 2> /dev/null)" in *"Stopped, and sent back:
+wrong entry") ;; *) t_fail "$_tk: sent '$(cat "$T_DIR/noted")'"; return ;; esac
+    [ "$(wc -l < "$TTY" | tr -d ' ')" = "1" ] || { t_fail "$_tk: asked again after b"; return; }
+  done
+  t_pass
+}
+t_wait_keeps_the_words_nobody_took() {
+  TTY="$T_DIR/terminal"; RECHECK_S=0
+  for _tk in "" 7; do
+    [ -z "$_tk" ] || t_note "$_tk"
+    printf 'w:keep me %s\nq\n' "$_tk" > "$TTY"
+    _o=$(cmd_add "$T_DIR/bin/tool" 2>&1); _rc=$?
+    case "$_tk" in "") _want="NOTE_COMMAND is empty" ;; *) _want="NOTE_COMMAND failed [7]: note says no" ;; esac
+    case "$_rc|$_o" in "1|"*"your words are kept in $BACKUP_DIR/words."*"$_want"*"stopped with q"*) ;; *) t_fail "'$_tk': rc $_rc '$_o'"; return ;; esac
+    [ "$(t_words_kept)" = "keep me $_tk" ] || { t_fail "'$_tk': kept '$(t_words_kept)'"; return; }
+    rm -rf "$BACKUP_DIR"
+  done
+  t_pass
+}
+# Ctrl-C after a note: the note still goes, and the run ends as any Ctrl-C does.
+t_wait_sends_the_note_before_ctrl_c() {
+  t_note; printf 'w:half way\n^C\n' > "$T_DIR/terminal"; TTY="$T_DIR/terminal"
+  _o=$(cmd_add "$T_DIR/bin/tool" 2>&1 > /dev/null); _rc=$?
+  case "$_rc|$_o|$(cat "$T_DIR/noted" 2> /dev/null)" in
+    "130|$US: interrupted (Ctrl-C) while waiting for the grant to be switched on|"*"half way") t_pass ;;
+    *) t_fail "rc $_rc '$_o', sent '$(cat "$T_DIR/noted" 2> /dev/null)'" ;;
+  esac
+}
+t_wait_without_the_shared_prompt_says_so() {
+  echo > "$T_DIR/terminal"; TTY="$T_DIR/terminal"; TERM_LOADED=0
+  # shellcheck disable=SC2329,SC2317  # called by load_term, in this subshell
+  _o=$( self_dir() { printf '%s\n' "$T_DIR/bin"; }; cmd_add "$T_DIR/bin/tool" 2>&1 ); _rc=$?
+  case "$_rc|$_o" in "1|"*"tool is not switched on"*"not waited for: my-fda_my-term.sh is neither beside"*"clone https://github.com/Tormen/my-term"*) t_pass ;; *) t_fail "rc $_rc '$_o'" ;; esac
+}
+# The REAL shared prompt on a pseudo-terminal. Runs `remove <ID> go` for a grant
+# the person takes away at once; <WAIT-FOR> <KEYS> pairs are typed. Sets _rc and
+# _o, the screen. 1 when it cannot run here: said, and the test passes.
+t_pty() { # <WAIT-FOR> <KEYS> ...
+  [ "$(id -u)" = "0" ] && { echo "  SKIP  $T_NAME -- root writes a read-only file"; t_pass; return 1; }
+  python3 -c 'import pty; pty.openpty()' 2> /dev/null || { echo "  SKIP  $T_NAME -- no python3 or no pseudo-terminal here"; t_pass; return 1; }
+  sed '/^#* main$/,$d' "$(self_path)" > "$T_DIR/lib.sh"
+  cat > "$T_DIR/child.sh" <<'_EOF'
+. "$1"; T_STUBS=$2; t_world; echo "$T_DIR" > "$3/child"
+TERM_LOADED=0; TTY=/dev/tty; ARGS_TEXT="remove go"; t_note
+t_grant 1 "$T_DIR/bin/tool"; chmod 444 "$TCC_DB"
+gui_open() { chmod 644 "$TCC_DB"; "$c_sqlite3" "$TCC_DB" "delete from access;"; chmod 444 "$TCC_DB"; }
+interrupt_traps
+cmd_remove "$(t_id 1 "$T_DIR/bin/tool")" go
+echo "AFTER THE WAIT"
+_EOF
+  cat > "$T_DIR/drive.py" <<'_EOF'
+import os, pty, select, sys, time
+screen, pairs, child = sys.argv[1], sys.argv[2:sys.argv.index("--")], sys.argv[sys.argv.index("--") + 1:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(child[0], child)
+seen, start, end = b"", 0, time.time() + 40
+while time.time() < end:
+    if pairs and pairs[0].encode() in seen[start:]:
+        time.sleep(0.3)  # the prompt is drawn before it listens
+        start = len(seen)
+        os.write(fd, pairs[1].encode())
+        pairs = pairs[2:]
+    if select.select([fd], [], [], 0.2)[0]:
+        try:
+            data = os.read(fd, 4096)
+        except OSError:
+            break
+        if not data:
+            break
+        seen += data
+else:
+    os.kill(pid, 9)
+open(screen, "wb").write(seen)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) & 255)
+_EOF
+  # the child's $0 is this file: the prompt is looked for beside it
+  # shellcheck disable=SC2016  # the child expands its own $4
+  TERM=xterm python3 "$T_DIR/drive.py" "$T_DIR/screen" "$@" -- /bin/dash -c '. "$4"' "$(self_path)" "$T_DIR/lib.sh" "$T_STUBS" "$T_DIR" "$T_DIR/child.sh" 2> "$T_DIR/drive.err"; _rc=$?
+  _cd=$(cat "$T_DIR/child" 2> /dev/null); _sent=$(cat "$_cd/noted" 2> /dev/null)
+  _o=$(tr -d '\r' < "$T_DIR/screen"; cat "$T_DIR/drive.err")
+  [ -z "$_cd" ] || { chmod 644 "$_cd/TCC.db"; rm -rf "$_cd"; }
+}
+t_pty_note_then_return_is_done() {
+  t_pty '[b]ack:' w 'your note' "$(printf 'the list was empty\023')" '[b]ack:' "$(printf '\r')" || return 0
+  case "$_o" in *"[↩] done [q]uit [w]rite [b]ack:"*) ;; *) t_fail "keys: '$_o'"; return ;; esac
+  case "$_sent" in *"A note:
+the list was empty") ;; *) t_fail "sent '$_sent', rc $_rc '$_o'"; return ;; esac
+  case "$_rc|$_o" in "0|"*"removed 1 of 1 grant(s)"*"AFTER THE WAIT"*) t_pass ;; *) t_fail "rc $_rc '$_o'" ;; esac
+}
+t_pty_back_sends_the_words_and_ends_non_zero() {
+  t_pty '[b]ack:' b 'your words' "$(printf 'cannot do it\023')" || return 0
+  case "$_sent" in *"Stopped, and sent back:
+cannot do it") ;; *) t_fail "sent '$_sent', rc $_rc '$_o'"; return ;; esac
+  case "$_rc|$_o" in *"AFTER THE WAIT"*) t_fail "went on: '$_o'" ;; "1|"*"ERROR "*"stopped with b: cannot do it"*) t_pass ;; *) t_fail "rc $_rc '$_o'" ;; esac
+}
+t_pty_ctrl_c_at_the_wait() {
+  t_pty '[b]ack:' "$(printf '\003')" || return 0
+  _n=$(printf '%s\n' "$_o" | grep -c 'interrupted (Ctrl-C) while waiting for grants')
+  case "$_rc|$_n|$_o" in *"AFTER THE WAIT"*) t_fail "went on: '$_o'" ;; "130|1|"*) t_pass ;; *) t_fail "rc $_rc, said $_n times, '$_o'" ;; esac
 }
 # --recommended replaces `list | grep -- '-> remove' | cut -f 1 | remove go`:
 # exactly that set -- a shell and a GONE path -- and nothing else.
@@ -5704,6 +5947,14 @@ run_list() {
                 t_hand_removal_waits_for_a_row_that_goes_after_return t_hand_removal_asks_again_for_a_row_that_stays \
                 t_add_waits_and_asks_again_until_switched_on t_guide_names_each_grant_as_the_pane_does \
                 t_ctrl_c_at_the_wait_ends_in_one_line_and_130 \
+                t_wait_sends_a_note_with_return \
+                t_wait_sent_back_is_an_error_whatever_the_grants_are \
+                t_wait_keeps_the_words_nobody_took \
+                t_wait_sends_the_note_before_ctrl_c \
+                t_wait_without_the_shared_prompt_says_so \
+                t_pty_note_then_return_is_done \
+                t_pty_back_sends_the_words_and_ends_non_zero \
+                t_pty_ctrl_c_at_the_wait \
                 t_by_hand_the_wrong_row_is_said_and_fails \
                 t_gone_app_stays_where_nothing_can_take_it t_list_says_what_remove_does_for_a_gone_app t_extension_grant_is_listed_and_not_taken_away \
                 t_profile_grants_are_listed t_reset_leaves_extension_grants \
