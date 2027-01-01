@@ -103,7 +103,7 @@ grant.
       2. In the list, click the entry named tool.
       3. Click the - button below the list.
       4. Back in the terminal running my-fda, press Return.
-      [↩] done [q]uit [w]rite [b]ack:
+      [↩] done [q]uit [w]rite send [b]ack:
 
   `w` opens an editor for a note and comes back to the wait; the note goes
   out with the key that ends it. `b` opens it for the reason you stop: the

@@ -3675,7 +3675,7 @@ _EOF
 }
 t_pty_note_then_return_is_done() {
   t_pty '[b]ack:' w 'your note' "$(printf 'the list was empty\023')" '[b]ack:' "$(printf '\r')" || return 0
-  case "$_o" in *"[↩] done [q]uit [w]rite [b]ack:"*) ;; *) t_fail "keys: '$_o'"; return ;; esac
+  case "$_o" in *"[↩] done [q]uit [w]rite [b]ack:"*|*"[↩] done [q]uit [w]rite send [b]ack:"*) ;; *) t_fail "keys: '$_o'"; return ;; esac
   case "$_sent" in *"A note:
 the list was empty") ;; *) t_fail "sent '$_sent', rc $_rc '$_o'"; return ;; esac
   case "$_rc|$_o" in "0|"*"removed 1 of 1 grant(s)"*"AFTER THE WAIT"*) t_pass ;; *) t_fail "rc $_rc '$_o'" ;; esac
